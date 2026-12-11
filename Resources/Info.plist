@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>kkTools</string>
+    <key>CFBundleExecutable</key>
+    <string>kkTools</string>
+    <key>CFBundleIconFile</key>
+    <string>kkTool</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.kang.kktool</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>kkTools</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.6.0</string>
+    <key>CFBundleVersion</key>
+    <string>160</string>
+    <key>KKToolsGitHubRepo</key>
+    <string>intelKANG/kkTools</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+    <key>NSSupportsSuddenTermination</key>
+    <false/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.kang.kktool.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>kktools</string>
+                <string>kktool</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>kkTools 需要自动化权限以读取前台浏览器域名（用于用机统计）以及配合访达在当前目录快速新建文件。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>kkTools 需要屏幕录制权限以进行区域截图、桌面贴图、离线文字识别 (OCR) 和二维码扫描。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>kkTools 需要本地网络权限以向局域网设备发送 Wake-on-LAN 唤醒包并检测设备在线状态。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_workstation._tcp</string>
+        <string>_rdp._tcp</string>
+    </array>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

@@ -1,0 +1,12 @@
+{
+  "version": "1.6.0",
+  "build": 160,
+  "tag": "v1.6.0",
+  "publishedAt": "2026-12-12T00:00:00Z",
+  "minMacOS": "14.0",
+  "assetName": "kkTools-v1.6.0-arm64.zip",
+  "downloadURL": "https://github.com/intelKANG/kkTools/releases/download/v1.6.0/kkTools-v1.6.0-arm64.zip",
+  "sha256": "5c88b3335d00f3d64a212597dbb1cc0cfe28bb2b0f925e5b4a94cb81aa46ec60",
+  "sizeBytes": 4139567,
+  "releaseNotes": "## kkTools v1.6.0\n- 首次公开发布（MIT License），涵盖 13 大原生效率模块与 34 个本地 MCP 工具\n- 原生内置自动更新功能：首次打开默认开启，中国大陆镜像优先、GitHub 兜底，强制 SHA-256 与代码签名校验\n- 久坐提醒确认模式加固：原生 AppKit 10 秒长按跳过按钮（修复卡顿断触），默认 23 字长句且禁止粘贴\n- 全量 macOS 26+ 原生液态玻璃（Liquid Glass）视觉重构"
+}
