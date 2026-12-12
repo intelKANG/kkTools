@@ -269,19 +269,19 @@ public struct NetPortsView: View {
                     .lineLimit(1)
                 Text(verbatim: "\(count)")
                     .font(KKFont.metaNumeric)
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : KKTheme.textTertiary)
+                    .foregroundStyle(isSelected ? KKTheme.textPrimary.opacity(0.75) : KKTheme.textTertiary)
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? Color.white : KKTheme.textSecondary)
+            .foregroundStyle(isSelected ? KKTheme.textPrimary : KKTheme.textSecondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
-                    .fill(isSelected ? KKTheme.accent : Color.primary.opacity(0.06))
+                    .fill(Color.primary.opacity(isSelected ? 0.16 : 0.06))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
-                    .strokeBorder(isSelected ? KKTheme.accent.opacity(0.5) : KKTheme.hairlineSeparator, lineWidth: 0.75)
+                    .strokeBorder(isSelected ? Color.primary.opacity(0.22) : KKTheme.hairlineSeparator, lineWidth: 0.75)
             )
             .contentShape(RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous))
         }

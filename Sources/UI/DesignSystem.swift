@@ -1180,6 +1180,7 @@ public struct KKSearchField: View {
 public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlSize) private var controlSize
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredID: Item.ID?
 
     private let items: [Item]
@@ -1258,6 +1259,20 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
                     .padding(.vertical, isCompact ? 3.5 : 4.5)
                     .background(
                         pillShape.fill(segmentBackground(isSelected: isSelected, isHovered: isHovered))
+                            .shadow(
+                                color: isSelected
+                                    ? Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10)
+                                    : .clear,
+                                radius: 1.5,
+                                x: 0,
+                                y: 0.5
+                            )
+                    )
+                    .overlay(
+                        pillShape.strokeBorder(
+                            segmentBorder(isSelected: isSelected),
+                            lineWidth: 0.5
+                        )
                     )
                     .contentShape(pillShape)
                 }
@@ -1275,15 +1290,22 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
             }
         }
         .padding(2.5)
-        .background(trackShape.fill(Color.primary.opacity(0.07)))
-        .overlay(trackShape.strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75))
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: equalWidth ? .infinity : nil)
+        .background(
+            trackShape.fill(
+                colorScheme == .dark
+                    ? Color.black.opacity(0.24)
+                    : Color.black.opacity(0.055)
+            )
+        )
+        .overlay(trackShape.strokeBorder(KKTheme.hairlineSeparator.opacity(0.85), lineWidth: 0.75))
+        .fixedSize(horizontal: !equalWidth, vertical: false)
         .animation(.easeOut(duration: 0.16), value: selection)
     }
 
     private func segmentForeground(isSelected: Bool, isHovered: Bool) -> Color {
         if isSelected {
-            return Color.white.opacity(isEnabled ? 1.0 : 0.75)
+            return KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.5)
         }
         let base = isHovered ? KKTheme.textPrimary : KKTheme.textSecondary
         return base.opacity(isEnabled ? 1.0 : 0.45)
@@ -1291,9 +1313,19 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
 
     private func segmentBackground(isSelected: Bool, isHovered: Bool) -> Color {
         if isSelected {
-            return KKTheme.accent.opacity(isEnabled ? 1.0 : 0.45)
+            if colorScheme == .dark {
+                return Color.white.opacity(isEnabled ? 0.16 : 0.08)
+            }
+            return Color.white.opacity(isEnabled ? 1.0 : 0.72)
         }
-        return isHovered ? Color.primary.opacity(0.06) : Color.clear
+        return isHovered ? Color.primary.opacity(0.055) : Color.clear
+    }
+
+    private func segmentBorder(isSelected: Bool) -> Color {
+        guard isSelected else { return .clear }
+        return colorScheme == .dark
+            ? Color.white.opacity(isEnabled ? 0.14 : 0.06)
+            : Color.black.opacity(isEnabled ? 0.08 : 0.04)
     }
 }
 
@@ -1393,14 +1425,14 @@ public struct KKStateBadge: View {
                 .lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
-            Capsule()
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(tone.background)
         )
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(tone.border, lineWidth: 0.75)
         )
     }
@@ -1573,10 +1605,10 @@ private struct KKStandardButtonChrome<Label: View>: View {
             if isHovered { return KKTheme.accent.opacity(0.92) }
             return KKTheme.accent
         case .secondary:
-            if !isEnabled { return Color.primary.opacity(0.04) }
-            if isPressed { return Color.primary.opacity(0.13) }
-            if isHovered { return Color.primary.opacity(0.095) }
-            return Color.primary.opacity(0.06)
+            if !isEnabled { return Color.primary.opacity(0.035) }
+            if isPressed { return Color.primary.opacity(0.15) }
+            if isHovered { return Color.primary.opacity(0.11) }
+            return Color.primary.opacity(0.07)
         case .destructive:
             if !isEnabled { return KKTheme.statusDanger.opacity(0.05) }
             if isPressed { return KKTheme.statusDanger.opacity(0.18) }
@@ -1682,7 +1714,7 @@ private struct KKIconButtonChrome<Label: View>: View {
             .background(
                 shape.fill(
                     Color.primary.opacity(
-                        isEnabled ? (isPressed ? 0.14 : (isHovered ? 0.10 : 0.06)) : 0.035
+                        isEnabled ? (isPressed ? 0.15 : (isHovered ? 0.11 : 0.07)) : 0.035
                     )
                 )
             )
@@ -1715,6 +1747,7 @@ public struct KKIconGlassButtonStyle: ButtonStyle {
 
 private struct KKEqualWidthButtonChrome<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     let isHighlighted: Bool
@@ -1726,38 +1759,55 @@ private struct KKEqualWidthButtonChrome<Label: View>: View {
         verticalPadding <= 4 ? 8 : 10
     }
 
+    private var fillColor: Color {
+        if isHighlighted {
+            if colorScheme == .dark {
+                let alpha: Double = isEnabled ? (isPressed ? 0.22 : (isHovered ? 0.19 : 0.16)) : 0.08
+                return Color.white.opacity(alpha)
+            }
+            return Color.white.opacity(isEnabled ? (isPressed ? 0.88 : 1.0) : 0.72)
+        }
+        return Color.primary.opacity(
+            isEnabled ? (isPressed ? 0.15 : (isHovered ? 0.11 : 0.07)) : 0.035
+        )
+    }
+
+    private var borderColor: Color {
+        if isHighlighted {
+            return colorScheme == .dark
+                ? Color.white.opacity(isEnabled ? 0.22 : 0.08)
+                : Color.black.opacity(isEnabled ? 0.14 : 0.06)
+        }
+        return isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         label
             .font(KKFont.metaMedium)
             .foregroundStyle(
-                isHighlighted
-                    ? Color.white.opacity(isEnabled ? 1.0 : 0.72)
-                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
+                KKTheme.textPrimary.opacity(
+                    isEnabled ? (isHighlighted ? 1.0 : 0.92) : 0.45
+                )
             )
             .lineLimit(1)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, KKSpace.sm + 2)
             .padding(.vertical, verticalPadding)
             .background(
-                shape.fill(
-                    isHighlighted
-                        ? KKTheme.accent.opacity(
-                            isEnabled ? (isPressed ? 0.82 : (isHovered ? 0.93 : 1.0)) : 0.45
-                        )
-                        : Color.primary.opacity(
-                            isEnabled ? (isPressed ? 0.13 : (isHovered ? 0.095 : 0.06)) : 0.04
-                        )
-                )
+                shape.fill(fillColor)
+                    .shadow(
+                        color: isHighlighted
+                            ? Color.black.opacity(colorScheme == .dark ? 0.24 : 0.09)
+                            : .clear,
+                        radius: 2,
+                        x: 0,
+                        y: 0.75
+                    )
             )
             .overlay(
-                shape.strokeBorder(
-                    isHighlighted
-                        ? Color.white.opacity(isEnabled ? 0.14 : 0.0)
-                        : (isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator),
-                    lineWidth: isHighlighted ? 0.5 : 0.75
-                )
+                shape.strokeBorder(borderColor, lineWidth: 0.75)
             )
             .contentShape(shape)
             .scaleEffect(isPressed && isEnabled ? 0.985 : 1.0)
@@ -1791,6 +1841,7 @@ public struct KKEqualWidthSecondaryButtonStyle: ButtonStyle {
 
 private struct KKCompactPillButtonChrome<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     let isSelected: Bool
@@ -1803,39 +1854,42 @@ private struct KKCompactPillButtonChrome<Label: View>: View {
         verticalPadding <= 3 ? 7 : 8
     }
 
+    private var fillColor: Color {
+        if isSelected {
+            if colorScheme == .dark {
+                let alpha: Double = isEnabled ? (isPressed ? 0.22 : (isHovered ? 0.19 : 0.15)) : 0.08
+                return Color.white.opacity(alpha)
+            }
+            return Color.white.opacity(isEnabled ? (isPressed ? 0.88 : 1.0) : 0.72)
+        }
+        return Color.primary.opacity(
+            isEnabled ? (isPressed ? 0.15 : (isHovered ? 0.11 : 0.07)) : 0.035
+        )
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return colorScheme == .dark
+                ? Color.white.opacity(isEnabled ? 0.20 : 0.08)
+                : Color.black.opacity(isEnabled ? 0.13 : 0.06)
+        }
+        return isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         label
             .font(KKFont.metaMedium)
             .foregroundStyle(
-                isSelected
-                    ? Color.white.opacity(isEnabled ? 1.0 : 0.72)
-                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
+                KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
             )
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
-            .background(
-                shape.fill(
-                    isSelected
-                        ? KKTheme.accent.opacity(
-                            isEnabled ? (isPressed ? 0.82 : (isHovered ? 0.93 : 1.0)) : 0.45
-                        )
-                        : Color.primary.opacity(
-                            isEnabled ? (isPressed ? 0.14 : (isHovered ? 0.10 : 0.065)) : 0.035
-                        )
-                )
-            )
-            .overlay(
-                shape.strokeBorder(
-                    isSelected
-                        ? Color.white.opacity(isEnabled ? 0.12 : 0.0)
-                        : (isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator),
-                    lineWidth: isSelected ? 0.5 : 0.75
-                )
-            )
+            .background(shape.fill(fillColor))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 0.75))
             .contentShape(shape)
             .scaleEffect(isPressed && isEnabled ? 0.98 : 1.0)
             .animation(.easeOut(duration: 0.10), value: isPressed)

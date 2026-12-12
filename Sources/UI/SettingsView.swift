@@ -332,9 +332,9 @@ public struct SettingsView: View {
                 updateStatusBadge
             }
         } content: {
-            // Row 1: Auto-check toggle
+            // Row 1: Auto-update master toggle (default ON)
             HStack(spacing: KKSpace.md) {
-                Text("自动检查更新")
+                Text("自动更新")
                     .font(KKFont.body)
                     .foregroundStyle(KKTheme.textPrimary)
                 Spacer(minLength: KKSpace.sm)
@@ -342,6 +342,9 @@ public struct SettingsView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .onChange(of: settings.autoCheckUpdates) { _, enabled in
+                        updater.handleAutoUpdateToggleChanged(enabled: enabled)
+                    }
             }
             .padding(.vertical, 7)
 
@@ -490,7 +493,7 @@ public struct SettingsView: View {
         case .verifying(let info):
             return "正在校验 v\(info.version) 安装包签名…"
         case .readyToInstall(let info, _):
-            return "v\(info.version) 已准备就绪，重启后即可完成更新"
+            return "v\(info.version) 已下载就绪，可重启安装或退出时自动更新"
         case .installing(let info):
             return "正在安装 v\(info.version) 并准备重启…"
         case .failed(let msg):

@@ -132,7 +132,7 @@ public final class AppUpdater: ObservableObject {
     private var initialCheckScheduled = false
 
     public var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.6.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
     }
 
     public var availableRelease: UpdateReleaseInfo? {
@@ -385,6 +385,29 @@ public final class AppUpdater: ObservableObject {
         periodicTimer = timer
     }
 
+    public func handleAutoUpdateToggleChanged(enabled: Bool) {
+        if !enabled {
+            if case .installing = state { return }
+            activeTask?.cancel()
+            activeTask = nil
+            switch state {
+            case .checking, .downloading, .verifying:
+                state = .idle
+            default:
+                break
+            }
+            return
+        }
+
+        if case .idle = state {
+            let now = Date().timeIntervalSince1970
+            let last = SettingsStore.shared.lastUpdateCheckTimestamp
+            if last <= 0 || (now - last) >= Self.autoCheckIntervalSeconds {
+                checkForUpdates(manual: false)
+            }
+        }
+    }
+
     // MARK: - Check For Updates
 
     public func checkForUpdates(manual: Bool) {
@@ -416,16 +439,24 @@ public final class AppUpdater: ObservableObject {
                     if Self.isNewerVersion(info.version, than: localVersion) {
                         self.state = .available(info, sourceName: ep.name)
                         if !manual && info.version != SettingsStore.shared.skippedUpdateVersion {
-                            NotificationCenter.default.post(
-                                name: .kkShowHUD,
-                                object: nil,
-                                userInfo: [
-                                    "title": "发现新版本 kkTools v\(info.version)",
-                                    "subtitle": "可在「设置」一键更新（\(ep.name)）",
-                                    "icon": "arrow.down.circle.fill",
-                                    "style": "info"
-                                ]
-                            )
+                            if SettingsStore.shared.autoCheckUpdates {
+                                await self.performDownloadAndPrepare(
+                                    info,
+                                    silent: true,
+                                    fallbackSourceName: ep.name
+                                )
+                            } else {
+                                NotificationCenter.default.post(
+                                    name: .kkShowHUD,
+                                    object: nil,
+                                    userInfo: [
+                                        "title": "发现新版本 kkTools v\(info.version)",
+                                        "subtitle": "可在「设置」一键更新（\(ep.name)）",
+                                        "icon": "arrow.down.circle.fill",
+                                        "style": "info"
+                                    ]
+                                )
+                            }
                         }
                     } else {
                         self.state = .upToDate(checkedAt: checkedAt, sourceName: ep.name)
@@ -463,158 +494,199 @@ public final class AppUpdater: ObservableObject {
 
     public func downloadAndPrepareUpdate(_ release: UpdateReleaseInfo) {
         if isBusy { return }
+        activeTask?.cancel()
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performDownloadAndPrepare(release, silent: false, fallbackSourceName: nil)
+        }
+    }
+
+    private func performDownloadAndPrepare(
+        _ release: UpdateReleaseInfo,
+        silent: Bool,
+        fallbackSourceName: String?
+    ) async {
         guard let canonicalURL = URL(string: release.downloadURL) else {
-            state = .failed(message: "更新包下载地址无效")
+            if silent, let src = fallbackSourceName {
+                state = .available(release, sourceName: src)
+            } else {
+                state = .failed(message: "更新包下载地址无效")
+            }
             return
         }
 
         let mode = UpdateMirrorMode.resolved(from: SettingsStore.shared.updateMirrorMode)
         let endpoints = Self.downloadEndpoints(for: canonicalURL, mode: mode)
 
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            let stagingRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent("kktools-update-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-            let archiveDest = stagingRoot.appendingPathComponent(
-                release.assetName.isEmpty ? "kkTools-v\(release.version)-arm64.dmg" : release.assetName
-            )
+        let stagingRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kktools-update-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        let archiveDest = stagingRoot.appendingPathComponent(
+            release.assetName.isEmpty ? "kkTools-v\(release.version)-arm64.dmg" : release.assetName
+        )
 
-            var downloadedOK = false
-            var lastError = "所有镜像均下载失败"
+        var downloadedOK = false
+        var lastError = "所有镜像均下载失败"
 
-            for ep in endpoints {
-                if Task.isCancelled { return }
-                try? FileManager.default.removeItem(at: archiveDest)
-                self.state = .downloading(release, progress: 0, sourceName: ep.name)
-
-                do {
-                    try await Self.downloadArchive(from: ep.url, to: archiveDest) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            if case .downloading(let rel, _, let src) = self.state {
-                                self.state = .downloading(rel, progress: progress, sourceName: src)
-                            }
-                        }
-                    }
-
-                    self.state = .verifying(release)
-                    if !release.sha256.isEmpty {
-                        let actualHash = try await Task.detached(priority: .userInitiated) {
-                            try Self.sha256Hex(ofFileAt: archiveDest)
-                        }.value
-                        if actualHash.lowercased() != release.sha256.lowercased() {
-                            try? FileManager.default.removeItem(at: archiveDest)
-                            lastError = "\(ep.name) 文件校验不匹配，已自动切换下一节点"
-                            continue
-                        }
-                    }
-
-                    self.lastUsedSourceName = ep.name
-                    downloadedOK = true
-                    break
-                } catch {
-                    try? FileManager.default.removeItem(at: archiveDest)
-                    lastError = "\(ep.name)：\(error.localizedDescription)"
-                    continue
-                }
-            }
-
-            guard downloadedOK else {
+        for ep in endpoints {
+            if Task.isCancelled {
                 try? FileManager.default.removeItem(at: stagingRoot)
-                self.state = .failed(message: lastError)
-                HUDToast.shared.show("下载更新失败：\(lastError)", style: .error)
                 return
             }
+            try? FileManager.default.removeItem(at: archiveDest)
+            self.state = .downloading(release, progress: 0, sourceName: ep.name)
 
-            // Extract (.dmg or .zip) & verify code signature off the main thread
-            self.state = .verifying(release)
-            let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
-            let verification = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
-                do {
-                    try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
-                    let appURL: URL
-                    if archiveDest.pathExtension.lowercased() == "dmg" {
-                        let attachRes = Self.runTool(
-                            "/usr/bin/hdiutil",
-                            args: ["attach", "-nobrowse", "-readonly", "-noverify", "-plist", archiveDest.path]
-                        )
-                        guard attachRes.exitCode == 0,
-                              let plistData = attachRes.stdout.data(using: .utf8),
-                              let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
-                              let entities = plistObj["system-entities"] as? [[String: Any]],
-                              let mountPoint = entities.compactMap({ $0["mount-point"] as? String }).first else {
-                            return .failure(KKError("挂载 DMG 镜像失败：\(attachRes.stderr)"))
-                        }
-                        defer {
-                            _ = Self.runTool("/usr/bin/hdiutil", args: ["detach", mountPoint, "-force"])
-                        }
-
-                        let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
-                        let mountedCandidate = mountURL.appendingPathComponent("kkTools.app", isDirectory: true)
-                        let sourceAppURL: URL
-                        if FileManager.default.fileExists(atPath: mountedCandidate.path) {
-                            sourceAppURL = mountedCandidate
-                        } else if let found = try FileManager.default.contentsOfDirectory(
-                            at: mountURL,
-                            includingPropertiesForKeys: nil
-                        ).first(where: { $0.pathExtension == "app" }) {
-                            sourceAppURL = found
-                        } else {
-                            return .failure(KKError("DMG 镜像内未找到 kkTools.app"))
-                        }
-
-                        let copiedAppURL = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
-                        let copyRes = Self.runTool("/usr/bin/ditto", args: [sourceAppURL.path, copiedAppURL.path])
-                        guard copyRes.exitCode == 0 else {
-                            return .failure(KKError("提取 kkTools.app 失败：\(copyRes.stderr)"))
-                        }
-                        appURL = copiedAppURL
-                    } else {
-                        let dittoRes = Self.runTool("/usr/bin/ditto", args: ["-x", "-k", archiveDest.path, extractDir.path])
-                        guard dittoRes.exitCode == 0 else {
-                            return .failure(KKError("解压更新包失败：\(dittoRes.stderr)"))
-                        }
-
-                        let candidate = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
-                        if FileManager.default.fileExists(atPath: candidate.path) {
-                            appURL = candidate
-                        } else if let found = try FileManager.default.contentsOfDirectory(
-                            at: extractDir,
-                            includingPropertiesForKeys: nil
-                        ).first(where: { $0.pathExtension == "app" }) {
-                            appURL = found
-                        } else {
-                            return .failure(KKError("更新包内未找到 kkTools.app"))
+            do {
+                try await Self.downloadArchive(from: ep.url, to: archiveDest) { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if case .downloading(let rel, _, let src) = self.state {
+                            self.state = .downloading(rel, progress: progress, sourceName: src)
                         }
                     }
-
-                    let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-                    guard let plistData = try? Data(contentsOf: plistURL),
-                          let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
-                          let bundleID = plistObj["CFBundleIdentifier"] as? String,
-                          bundleID == Self.expectedBundleIdentifier else {
-                        return .failure(KKError("更新包 Bundle ID 校验失败"))
-                    }
-
-                    let signRes = Self.runTool("/usr/bin/codesign", args: ["--verify", "--deep", "--strict", appURL.path])
-                    guard signRes.exitCode == 0 else {
-                        return .failure(KKError("更新包签名校验失败：\(signRes.stderr)"))
-                    }
-
-                    return .success(appURL)
-                } catch {
-                    return .failure(error)
                 }
-            }.value
 
-            switch verification {
-            case .success(let appURL):
-                self.state = .readyToInstall(release, extractedAppPath: appURL.path)
+                self.state = .verifying(release)
+                if !release.sha256.isEmpty {
+                    let actualHash = try await Task.detached(priority: .userInitiated) {
+                        try Self.sha256Hex(ofFileAt: archiveDest)
+                    }.value
+                    if actualHash.lowercased() != release.sha256.lowercased() {
+                        try? FileManager.default.removeItem(at: archiveDest)
+                        lastError = "\(ep.name) 文件校验不匹配，已自动切换下一节点"
+                        continue
+                    }
+                }
+
+                self.lastUsedSourceName = ep.name
+                downloadedOK = true
+                break
+            } catch {
+                try? FileManager.default.removeItem(at: archiveDest)
+                lastError = "\(ep.name)：\(error.localizedDescription)"
+                continue
+            }
+        }
+
+        guard downloadedOK else {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            if silent, let src = fallbackSourceName {
+                self.state = .available(release, sourceName: src)
+            } else {
+                self.state = .failed(message: lastError)
+                HUDToast.shared.show("下载更新失败：\(lastError)", style: .error)
+            }
+            return
+        }
+
+        // Extract (.dmg or .zip) & verify code signature off the main thread
+        self.state = .verifying(release)
+        let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
+        let verification = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
+            do {
+                try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                let appURL: URL
+                if archiveDest.pathExtension.lowercased() == "dmg" {
+                    let attachRes = Self.runTool(
+                        "/usr/bin/hdiutil",
+                        args: ["attach", "-nobrowse", "-readonly", "-noverify", "-plist", archiveDest.path]
+                    )
+                    guard attachRes.exitCode == 0,
+                          let plistData = attachRes.stdout.data(using: .utf8),
+                          let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                          let entities = plistObj["system-entities"] as? [[String: Any]],
+                          let mountPoint = entities.compactMap({ $0["mount-point"] as? String }).first else {
+                        return .failure(KKError("挂载 DMG 镜像失败：\(attachRes.stderr)"))
+                    }
+                    defer {
+                        _ = Self.runTool("/usr/bin/hdiutil", args: ["detach", mountPoint, "-force"])
+                    }
+
+                    let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
+                    let mountedCandidate = mountURL.appendingPathComponent("kkTools.app", isDirectory: true)
+                    let sourceAppURL: URL
+                    if FileManager.default.fileExists(atPath: mountedCandidate.path) {
+                        sourceAppURL = mountedCandidate
+                    } else if let found = try FileManager.default.contentsOfDirectory(
+                        at: mountURL,
+                        includingPropertiesForKeys: nil
+                    ).first(where: { $0.pathExtension == "app" }) {
+                        sourceAppURL = found
+                    } else {
+                        return .failure(KKError("DMG 镜像内未找到 kkTools.app"))
+                    }
+
+                    let copiedAppURL = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
+                    let copyRes = Self.runTool("/usr/bin/ditto", args: [sourceAppURL.path, copiedAppURL.path])
+                    guard copyRes.exitCode == 0 else {
+                        return .failure(KKError("提取 kkTools.app 失败：\(copyRes.stderr)"))
+                    }
+                    appURL = copiedAppURL
+                } else {
+                    let dittoRes = Self.runTool("/usr/bin/ditto", args: ["-x", "-k", archiveDest.path, extractDir.path])
+                    guard dittoRes.exitCode == 0 else {
+                        return .failure(KKError("解压更新包失败：\(dittoRes.stderr)"))
+                    }
+
+                    let candidate = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        appURL = candidate
+                    } else if let found = try FileManager.default.contentsOfDirectory(
+                        at: extractDir,
+                        includingPropertiesForKeys: nil
+                    ).first(where: { $0.pathExtension == "app" }) {
+                        appURL = found
+                    } else {
+                        return .failure(KKError("更新包内未找到 kkTools.app"))
+                    }
+                }
+
+                let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+                guard let plistData = try? Data(contentsOf: plistURL),
+                      let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                      let bundleID = plistObj["CFBundleIdentifier"] as? String,
+                      bundleID == Self.expectedBundleIdentifier else {
+                    return .failure(KKError("更新包 Bundle ID 校验失败"))
+                }
+
+                let signRes = Self.runTool("/usr/bin/codesign", args: ["--verify", "--deep", "--strict", appURL.path])
+                guard signRes.exitCode == 0 else {
+                    return .failure(KKError("更新包签名校验失败：\(signRes.stderr)"))
+                }
+
+                return .success(appURL)
+            } catch {
+                return .failure(error)
+            }
+        }.value
+
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            return
+        }
+
+        switch verification {
+        case .success(let appURL):
+            self.state = .readyToInstall(release, extractedAppPath: appURL.path)
+            if silent {
+                NotificationCenter.default.post(
+                    name: .kkShowHUD,
+                    object: nil,
+                    userInfo: [
+                        "title": "kkTools v\(release.version) 已下载就绪",
+                        "subtitle": "可在「设置」重启安装，或退出时自动更新",
+                        "icon": "arrow.down.circle.fill",
+                        "style": "success"
+                    ]
+                )
+            } else {
                 HUDToast.shared.show("v\(release.version) 已就绪，点击「重启并安装」即可完成升级", style: .success)
-            case .failure(let err):
-                try? FileManager.default.removeItem(at: stagingRoot)
+            }
+        case .failure(let err):
+            try? FileManager.default.removeItem(at: stagingRoot)
+            if silent, let src = fallbackSourceName {
+                self.state = .available(release, sourceName: src)
+            } else {
                 self.state = .failed(message: err.localizedDescription)
                 HUDToast.shared.show("更新包验证失败：\(err.localizedDescription)", style: .error)
             }
@@ -625,18 +697,39 @@ public final class AppUpdater: ObservableObject {
 
     public func installPreparedUpdateAndRelaunch() {
         guard case .readyToInstall(let release, let extractedAppPath) = state else { return }
+        if spawnInstallScript(release: release, extractedAppPath: extractedAppPath, relaunch: true) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    public func installPreparedUpdateOnQuitIfReady() {
+        guard SettingsStore.shared.autoCheckUpdates else { return }
+        guard case .readyToInstall(let release, let extractedAppPath) = state else { return }
+        _ = spawnInstallScript(release: release, extractedAppPath: extractedAppPath, relaunch: false)
+    }
+
+    @discardableResult
+    private func spawnInstallScript(
+        release: UpdateReleaseInfo,
+        extractedAppPath: String,
+        relaunch: Bool
+    ) -> Bool {
         let sourceURL = URL(fileURLWithPath: extractedAppPath, isDirectory: true)
         guard FileManager.default.fileExists(atPath: sourceURL.path) else {
             state = .failed(message: "临时更新文件已失效，请重新下载")
-            return
+            return false
         }
 
         let targetURL = resolveInstallDestinationURL()
         let parentDir = targetURL.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parentDir.path) else {
-            state = .failed(message: "目标目录 \(parentDir.path) 不可写，请手动移入 /Applications")
-            NSWorkspace.shared.activateFileViewerSelecting([sourceURL])
-            return
+            if relaunch {
+                state = .failed(message: "目标目录 \(parentDir.path) 不可写，请手动移入 /Applications")
+                NSWorkspace.shared.activateFileViewerSelecting([sourceURL])
+            }
+            return false
         }
 
         state = .installing(release)
@@ -645,6 +738,7 @@ public final class AppUpdater: ObservableObject {
             .appendingPathComponent("kktools-apply-update-\(UUID().uuidString).sh")
         let stagingRoot = sourceURL.deletingLastPathComponent().deletingLastPathComponent()
         let pid = ProcessInfo.processInfo.processIdentifier
+        let relaunchLine = relaunch ? "/usr/bin/open -a \"$DST_APP\" || true" : "# relaunch skipped on quit"
 
         let script = """
         #!/bin/sh
@@ -683,7 +777,7 @@ public final class AppUpdater: ObservableObject {
             /usr/bin/pluginkit -e use -i com.kang.kktool.findersync 2>/dev/null || true
         fi
 
-        /usr/bin/open -a "$DST_APP" || true
+        \(relaunchLine)
         rm -rf "$STAGING_DIR" "$0" 2>/dev/null || true
         """
 
@@ -697,12 +791,10 @@ public final class AppUpdater: ObservableObject {
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
             try proc.run()
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                NSApp.terminate(nil)
-            }
+            return true
         } catch {
             state = .failed(message: "启动安装脚本失败：\(error.localizedDescription)")
+            return false
         }
     }
 

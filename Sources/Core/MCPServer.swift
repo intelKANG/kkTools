@@ -448,7 +448,7 @@ public final class MCPServer: ObservableObject {
     private nonisolated func handleHealth(on conn: NWConnection) {
         let snap = currentSettingsSnapshot()
         let allowedTools = activeAllowedTools(snapshot: snap)
-        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.6.0"
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
         let payload: [String: Any] = [
             "status": "ok",
             "name": "kkTools",
@@ -646,7 +646,7 @@ public final class MCPServer: ObservableObject {
                 ],
                 "serverInfo": [
                     "name": "kkTools",
-                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.6.0"
+                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
                 ]
             ]
             return isNotification ? nil : makeJSONRPCResult(id: id!, result: result)

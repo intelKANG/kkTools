@@ -1482,27 +1482,18 @@ private struct MenuBarPanelContentView: View {
                 }
             }
 
-            // Quick Actions Grid Platter (adaptive columns — zero orphan gap)
+            // Quick Actions Grid (Peer Control-Center Tiles — Zero Box-in-Box)
             if !actions.isEmpty {
-                KKGlassPlatter(cornerRadius: KKSpace.radiusGroup, padding: 10) {
-                    VStack(alignment: .leading, spacing: KKSpace.sm) {
-                        Text("快捷操作")
-                            .font(KKFont.metaMedium)
-                            .foregroundStyle(KKTheme.textSecondary)
-                            .lineLimit(1)
-
-                        LazyVGrid(
-                            columns: quickActionColumns(for: actions.count),
-                            spacing: 6
-                        ) {
-                            ForEach(actions) { spec in
-                                MenuBarQuickActionTile(
-                                    title: spec.title,
-                                    icon: spec.icon,
-                                    action: spec.action
-                                )
-                            }
-                        }
+                LazyVGrid(
+                    columns: quickActionColumns(for: actions.count),
+                    spacing: 7
+                ) {
+                    ForEach(actions) { spec in
+                        MenuBarQuickActionTile(
+                            title: spec.title,
+                            icon: spec.icon,
+                            action: spec.action
+                        )
                     }
                 }
             } else if usageModule == nil && caffeinateModule == nil && standLockModule == nil && thermalModule == nil {
@@ -1548,16 +1539,8 @@ private struct MenuBarPanelContentView: View {
 
                 Spacer()
 
-                Button {
-                    onQuit()
-                } label: {
-                    Text("退出")
-                        .lineLimit(1)
-                }
-                .buttonStyle(KKSecondaryButtonStyle())
-                .controlSize(.small)
+                MenuBarQuietQuitButton(action: onQuit)
             }
-            .padding(.horizontal, 2)
         }
         .padding(KKSpace.md)
         .frame(width: panelWidth)
@@ -1598,7 +1581,7 @@ private struct MenuBarTileButtonStyle: ButtonStyle {
     let isHovered: Bool
 
     private var tileRadius: CGFloat {
-        KKSpace.concentricRadius(outer: KKSpace.radiusGroup, inset: 4)
+        KKSpace.radiusGroup
     }
 
     func makeBody(configuration: Configuration) -> some View {
@@ -1612,7 +1595,7 @@ private struct MenuBarTileButtonStyle: ButtonStyle {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .regular))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(activeHighlight ? KKTheme.accent : KKTheme.textPrimary)
+                .foregroundStyle(KKTheme.textPrimary.opacity(activeHighlight ? 1.0 : 0.88))
             Text(title)
                 .font(KKFont.metaMedium)
                 .foregroundStyle(activeHighlight ? KKTheme.textPrimary : KKTheme.textSecondary)
@@ -1620,22 +1603,51 @@ private struct MenuBarTileButtonStyle: ButtonStyle {
                 .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
         .padding(.horizontal, 2)
         .background(
             shape.fill(
                 configuration.isPressed
-                    ? KKTheme.accent.opacity(0.20)
+                    ? Color.primary.opacity(0.15)
                     : (isHovered ? KKTheme.glassPlatterHover : baseFill)
             )
         )
         .overlay(
             shape.strokeBorder(
-                activeHighlight ? KKTheme.accent.opacity(0.40) : KKTheme.glassPlatterBorder,
+                activeHighlight ? Color.primary.opacity(0.18) : KKTheme.glassPlatterBorder,
                 lineWidth: 0.75
             )
         )
         .contentShape(shape)
+        .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+        .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
+private struct MenuBarQuietQuitButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text("退出")
+                .font(KKFont.metaMedium)
+                .foregroundStyle(isHovered ? KKTheme.textPrimary : KKTheme.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
     }
 }
 
@@ -1681,18 +1693,56 @@ private enum CaffeinatePresetSelectionMemory {
 
 private struct MenuBarCaffeinateSection: View {
     @ObservedObject var module: CaffeinateModule
-    @State private var chosenPreset: CaffeinateDuration? = CaffeinatePresetSelectionMemory.lastChosenPreset
-    @State private var isExpanded: Bool = false
+    @State private var chosenPreset: CaffeinateDuration = CaffeinatePresetSelectionMemory.lastChosenPreset ?? .hour1
 
-    private var showsPresets: Bool {
-        module.isActive || isExpanded
+    private enum QuickDurationOption: String, CaseIterable, Identifiable, Hashable {
+        case minutes30 = "30 分钟"
+        case hour1 = "1 小时"
+        case indefinite = "永久"
+
+        var id: String { rawValue }
+
+        var preset: CaffeinateDuration {
+            switch self {
+            case .minutes30: return .minutes30
+            case .hour1: return .hour1
+            case .indefinite: return .indefinite
+            }
+        }
+    }
+
+    private var activeDurationOption: QuickDurationOption {
+        if module.remainingSeconds == nil {
+            return .indefinite
+        }
+        switch chosenPreset {
+        case .minutes30: return .minutes30
+        case .hour1: return .hour1
+        case .indefinite:
+            let rem = module.remainingSeconds ?? 0
+            return rem <= 1800 ? .minutes30 : .hour1
+        default:
+            let rem = module.remainingSeconds ?? 0
+            return rem <= 1800 ? .minutes30 : .hour1
+        }
+    }
+
+    private func setCaffeinateEnabled(_ enabled: Bool) {
+        if enabled {
+            let preset = CaffeinatePresetSelectionMemory.lastChosenPreset ?? .hour1
+            chosenPreset = preset
+            CaffeinatePresetSelectionMemory.lastChosenPreset = preset
+            module.activate(preset: preset, preventDisplaySleep: true)
+        } else {
+            module.deactivate()
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.sm) {
             HStack(spacing: KKSpace.xs) {
                 Button {
-                    isExpanded.toggle()
+                    setCaffeinateEnabled(!module.isActive)
                 } label: {
                     HStack(spacing: KKSpace.xs) {
                         Image(systemName: module.isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
@@ -1717,38 +1767,11 @@ private struct MenuBarCaffeinateSection: View {
 
                 Spacer(minLength: KKSpace.xs)
 
-                if !showsPresets {
-                    Button {
-                        isExpanded = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("定时")
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
-                    .help("展开时长选项")
-                }
-
                 Toggle(
                     "",
                     isOn: Binding(
                         get: { module.isActive },
-                        set: { enabled in
-                            if enabled {
-                                CaffeinatePresetSelectionMemory.lastChosenPreset = .hour1
-                                chosenPreset = .hour1
-                                isExpanded = true
-                                module.activate(preset: .hour1, preventDisplaySleep: true)
-                            } else {
-                                CaffeinatePresetSelectionMemory.lastChosenPreset = nil
-                                chosenPreset = nil
-                                isExpanded = false
-                                module.deactivate()
-                            }
-                        }
+                        set: { setCaffeinateEnabled($0) }
                     )
                 )
                 .labelsHidden()
@@ -1756,37 +1779,23 @@ private struct MenuBarCaffeinateSection: View {
                 .controlSize(.small)
             }
 
-            if showsPresets {
-                HStack(spacing: KKSpace.xs) {
-                    presetButton("30 分钟", preset: .minutes30)
-                    presetButton("1 小时", preset: .hour1)
-                    presetButton("永久", preset: .indefinite)
-                }
+            if module.isActive {
+                KKSegmentedControl(
+                    items: QuickDurationOption.allCases,
+                    selection: activeDurationOption,
+                    equalWidth: true,
+                    onSelect: { option in
+                        let preset = option.preset
+                        CaffeinatePresetSelectionMemory.lastChosenPreset = preset
+                        chosenPreset = preset
+                        module.activate(preset: preset, preventDisplaySleep: true)
+                        HUDToast.shared.show("防休眠已设为 \(option.rawValue)", style: .info)
+                    },
+                    title: { $0.rawValue }
+                )
+                .controlSize(.small)
             }
         }
-    }
-
-    private func isPresetActive(_ preset: CaffeinateDuration) -> Bool {
-        guard module.isActive else { return false }
-        if module.remainingSeconds == nil {
-            return preset == .indefinite
-        }
-        if let chosenPreset, chosenPreset != .indefinite {
-            return chosenPreset == preset
-        }
-        let rem = module.remainingSeconds ?? 0
-        return rem <= 1800 ? (preset == .minutes30) : (preset == .hour1)
-    }
-
-    private func presetButton(_ title: String, preset: CaffeinateDuration) -> some View {
-        Button(title) {
-            CaffeinatePresetSelectionMemory.lastChosenPreset = preset
-            chosenPreset = preset
-            isExpanded = true
-            module.activate(preset: preset, preventDisplaySleep: true)
-            HUDToast.shared.show("防休眠已开启（\(title)）", style: .info)
-        }
-        .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: isPresetActive(preset), verticalPadding: 4))
     }
 }
 
@@ -1856,58 +1865,82 @@ private struct MenuBarStandLockSection: View {
                     Button {
                         module.togglePomodoroPlayPause()
                     } label: {
-                        Text(module.pomodoroRunState == .running ? "暂停" : "开始")
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Image(systemName: module.pomodoroRunState == .running ? "pause.fill" : "play.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(module.pomodoroRunState == .running ? "暂停" : "开始")
+                                .lineLimit(1)
+                        }
                     }
                     .buttonStyle(
                         KKEqualWidthSecondaryButtonStyle(
                             isHighlighted: module.pomodoroRunState == .running,
-                            verticalPadding: 4
+                            verticalPadding: 5
                         )
                     )
 
                     Button {
                         module.skipPomodoroPhase()
                     } label: {
-                        Text("跳过")
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("跳过")
+                                .lineLimit(1)
+                        }
                     }
-                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 4))
+                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 5))
 
                     Button {
                         module.resetPomodoroCycle()
                     } label: {
-                        Text("重置")
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("重置")
+                                .lineLimit(1)
+                        }
                     }
-                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 4))
+                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 5))
                 } else if module.isBreakActive {
                     Button {
                         module.endBreakEarly(skipped: true)
                     } label: {
-                        Text("跳过本次休息")
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 10, weight: .medium))
+                            Text("跳过本次休息")
+                                .lineLimit(1)
+                        }
                     }
-                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 4))
+                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 5))
                 } else {
                     Button {
                         onStartBreakNow()
                     } label: {
-                        Text("立即休息")
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Image(systemName: "figure.stand")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text("立即休息")
+                                .lineLimit(1)
+                        }
                     }
-                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 4))
+                    .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: false, verticalPadding: 5))
 
                     Button {
                         module.togglePause()
                     } label: {
-                        Text(module.isPaused ? "恢复计时" : "暂停计时")
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Image(systemName: module.isPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(module.isPaused ? "恢复计时" : "暂停计时")
+                                .lineLimit(1)
+                        }
                     }
                     .buttonStyle(
                         KKEqualWidthSecondaryButtonStyle(
                             isHighlighted: module.isPaused,
-                            verticalPadding: 4
+                            verticalPadding: 5
                         )
                     )
                 }
@@ -1998,7 +2031,10 @@ private struct MenuBarThermalSection: View {
                         .lineLimit(1)
 
                     if module.hasFans {
-                        Text("· \(module.safetyOverrideActive ? "高温强冷" : module.activeMode.displayName)")
+                        let modeLabel = module.safetyOverrideActive
+                            ? "高温强冷"
+                            : (module.activeMode == .smartSilent ? "智能静音" : module.activeMode.displayName)
+                        Text("· \(modeLabel)")
                             .font(KKFont.metaMedium)
                             .foregroundStyle(
                                 module.safetyOverrideActive
@@ -2142,6 +2178,7 @@ private struct MenuBarHiderQuickPill: View {
             HStack(spacing: 4) {
                 Image(systemName: module.isCollapsed ? "chevron.left" : "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(module.isCollapsed ? KKTheme.accent : KKTheme.textSecondary)
                 Text(module.isCollapsed ? "展开" : "收纳")
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)

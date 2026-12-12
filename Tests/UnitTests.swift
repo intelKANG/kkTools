@@ -2875,6 +2875,17 @@ struct KKToolUnitTests {
             expect(false, "Legacy SettingsSnapshot decode failed in updater test")
         }
 
+        // Auto-update toggle handler cancels safely and preserves idle state
+        MainActor.assumeIsolated {
+            let updater = AppUpdater()
+            updater.handleAutoUpdateToggleChanged(enabled: false)
+            if case .idle = updater.state {
+                expect(true, "handleAutoUpdateToggleChanged(false) keeps idle state")
+            } else {
+                expect(false, "handleAutoUpdateToggleChanged(false) should keep idle state")
+            }
+        }
+
         // SemVer comparisons
         expect(AppUpdater.isNewerVersion("1.6.1", than: "1.6.0"), "1.6.1 > 1.6.0")
         expect(AppUpdater.isNewerVersion("1.10.0", than: "1.9.9"), "1.10.0 > 1.9.9")
@@ -3354,6 +3365,15 @@ struct KKToolUnitTests {
                 ThermalFanModule.hardwareFanSupportOverrideForTesting = prevOverride
                 ThermalFanModule.resetHardwareFanSupportCacheForTesting()
             }
+
+            // Fresh ThermalFanModule defaults to .smartSilent (smart quiet mode)
+            let freshThermal = ThermalFanModule(
+                configURL: tempRoot.appendingPathComponent("fresh_fan_config.json"),
+                scheduleConfigURL: tempRoot.appendingPathComponent("fresh_fan_schedules.json")
+            )
+            expectEqual(freshThermal.activeMode, .smartSilent, "Fresh ThermalFanModule defaults activeMode to .smartSilent")
+            expectEqual(freshThermal.activePreset, .smartSilent, "Fresh ThermalFanModule defaults activePreset to .smartSilent")
+            expectEqual(freshThermal.scheduleFallbackMode, .smartSilent, "Fresh ThermalFanModule defaults scheduleFallbackMode to .smartSilent")
 
             ThermalFanModule.hardwareFanSupportOverrideForTesting = false
             expect(!ThermalFanModule.deviceSupportsFanControl, "deviceSupportsFanControl respects false override")

@@ -2347,13 +2347,13 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     @Published public private(set) var sensors: [ThermalSensorReading] = []
     @Published public private(set) var fans: [FanReading] = []
     @Published public private(set) var hasFans: Bool = false
-    @Published public private(set) var activeMode: FanControlMode = .auto
-    @Published public private(set) var activePreset: FanPreset = .auto
+    @Published public private(set) var activeMode: FanControlMode = .smartSilent
+    @Published public private(set) var activePreset: FanPreset = .smartSilent
     @Published public private(set) var externalDrives: [ExternalDriveThermal] = []
     @Published public private(set) var historySamples: [ThermalHistorySample] = []
 
     // Dynamic Temperature Curve & Preset Slots (iFanControl parity + Smart Quiet 24/7)
-    @Published public var curveConfig: FanCurveConfig = .balancedPreset {
+    @Published public var curveConfig: FanCurveConfig = .smartSilentPreset {
         didSet {
             guard isLoaded else { return }
             if !suppressPresetSlotSync,
@@ -4769,7 +4769,8 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
             scheduleRules = legacy.rules
             curvePresetSlots = FanCurvePresetSlot.defaultSlots()
             activeCurvePresetSlotIndex = 0
-            activeMode = legacy.enabled ? .scheduled : .auto
+            activeMode = legacy.enabled ? .scheduled : .smartSilent
+            activePreset = legacy.enabled ? .auto : .smartSilent
             return
         }
 
@@ -4777,10 +4778,12 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
         scheduleRules = Self.defaultScheduleRules()
         curvePresetSlots = FanCurvePresetSlot.defaultSlots()
         activeCurvePresetSlotIndex = 0
+        activeMode = .smartSilent
+        activePreset = .smartSilent
         curveConfig = .smartSilentPreset
         safetyGuardEnabled = true
         safetyTempC = 95.0
-        scheduleFallbackMode = .auto
+        scheduleFallbackMode = .smartSilent
     }
 
     private func persistFanConfig() {

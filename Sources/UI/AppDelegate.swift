@@ -161,6 +161,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboardPanelController?.hide()
         dashboardController?.close()
         ModuleRegistry.shared.stopAll()
+        AppUpdater.shared.installPreparedUpdateOnQuitIfReady()
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

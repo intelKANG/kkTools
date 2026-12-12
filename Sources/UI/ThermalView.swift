@@ -69,7 +69,7 @@ public struct ThermalView: View {
     }
 
     @State private var selectedFanIndex: Int? = nil // nil = all fans
-    @State private var selectedControlTab: ControlTab = .auto
+    @State private var selectedControlTab: ControlTab = .smart
     @State private var curveRightPane: CurveRightPaneMode = .summary
     @State private var customRPM: Double = 2200
     @State private var isDraggingConstantSlider: Bool = false

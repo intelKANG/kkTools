@@ -273,7 +273,7 @@ public struct StandLockView: View {
                                     .lineLimit(1)
                                 Text(preset.detail)
                                     .font(KKFont.metaNumeric)
-                                    .foregroundStyle(isActive ? Color.white.opacity(0.85) : KKTheme.textSecondary)
+                                    .foregroundStyle(isActive ? KKTheme.textPrimary.opacity(0.75) : KKTheme.textSecondary)
                                     .lineLimit(1)
                             }
                             .padding(.vertical, 2)
@@ -978,7 +978,7 @@ public struct StandLockView: View {
                                     .lineLimit(1)
                                 Text(preset.detail)
                                     .font(KKFont.metaNumeric)
-                                    .foregroundStyle(isActive ? Color.white.opacity(0.85) : KKTheme.textSecondary)
+                                    .foregroundStyle(isActive ? KKTheme.textPrimary.opacity(0.75) : KKTheme.textSecondary)
                                     .lineLimit(1)
                             }
                             .padding(.vertical, 2)
