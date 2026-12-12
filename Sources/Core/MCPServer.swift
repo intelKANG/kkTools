@@ -10,6 +10,10 @@ public final class MCPServer: ObservableObject {
 
     public nonisolated static let maxBodyBytes = 4 * 1024 * 1024
     public nonisolated static let maxHeaderBytes = 64 * 1024
+    public nonisolated static let maxActiveConnections = 64
+    public nonisolated static let maxSSEClients = 16
+    public nonisolated static let maxBatchSize = 64
+    public nonisolated static let readTimeoutSeconds: TimeInterval = 15
 
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var port: Int = 18220
@@ -43,6 +47,8 @@ public final class MCPServer: ObservableObject {
     private nonisolated(unsafe) var settingsProvider: (() -> SettingsSnapshot)?
 
     private nonisolated(unsafe) var listener: NWListener?
+    private nonisolated(unsafe) var activeConnections: [ObjectIdentifier: NWConnection] = [:]
+    private nonisolated(unsafe) var readTimeoutTimers: [ObjectIdentifier: DispatchSourceTimer] = [:]
     private nonisolated(unsafe) var sseClients: [String: NWConnection] = [:]
     private nonisolated(unsafe) var keepaliveTimer: DispatchSourceTimer?
 
@@ -89,8 +95,8 @@ public final class MCPServer: ObservableObject {
 
         do {
             let newListener = try NWListener(using: params)
-            newListener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+            newListener.stateUpdateHandler = { [weak self, weak newListener] state in
+                guard let self, let currentListener = newListener, self.listener === currentListener else { return }
                 Task { @MainActor in
                     switch state {
                     case .ready:
@@ -110,7 +116,9 @@ public final class MCPServer: ObservableObject {
             newListener.newConnectionHandler = { [weak self] conn in
                 self?.handleNewConnection(conn)
             }
-            listener = newListener
+            ioQueue.sync {
+                listener = newListener
+            }
             self.port = port
             self.lastError = nil
             newListener.start(queue: ioQueue)
@@ -120,13 +128,21 @@ public final class MCPServer: ObservableObject {
         }
     }
 
-    /// Stop listening and close active SSE connections.
+    /// Stop listening and close all active HTTP and SSE connections.
     public func stop() {
         ioQueue.sync {
             keepaliveTimer?.cancel()
             keepaliveTimer = nil
             listener?.cancel()
             listener = nil
+            for (_, timer) in readTimeoutTimers {
+                timer.cancel()
+            }
+            readTimeoutTimers.removeAll()
+            for (_, conn) in activeConnections {
+                conn.cancel()
+            }
+            activeConnections.removeAll()
             for (_, conn) in sseClients {
                 conn.cancel()
             }
@@ -139,17 +155,59 @@ public final class MCPServer: ObservableObject {
     // MARK: - HTTP Connection Handling
 
     private nonisolated func handleNewConnection(_ conn: NWConnection) {
+        guard activeConnections.count < Self.maxActiveConnections else {
+            conn.cancel()
+            return
+        }
+        let connID = ObjectIdentifier(conn)
+        activeConnections[connID] = conn
+
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.cleanupConnection(connID)
+            default:
+                break
+            }
+        }
+
+        let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+        timer.schedule(deadline: .now() + Self.readTimeoutSeconds)
+        timer.setEventHandler { [weak self] in
+            self?.cancelReadTimeout(connID)
+            self?.activeConnections.removeValue(forKey: connID)
+            conn.cancel()
+        }
+        readTimeoutTimers[connID] = timer
+        timer.resume()
+
         conn.start(queue: ioQueue)
-        receiveHTTPRequest(on: conn, buffer: Data())
+        receiveHTTPRequest(on: conn, connID: connID, buffer: Data())
     }
 
-    private nonisolated func receiveHTTPRequest(on conn: NWConnection, buffer: Data) {
+    private nonisolated func cancelReadTimeout(_ connID: ObjectIdentifier) {
+        if let timer = readTimeoutTimers.removeValue(forKey: connID) {
+            timer.cancel()
+        }
+    }
+
+    private nonisolated func cleanupConnection(_ connID: ObjectIdentifier) {
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.cancelReadTimeout(connID)
+            self.activeConnections.removeValue(forKey: connID)
+        }
+    }
+
+    private nonisolated func receiveHTTPRequest(on conn: NWConnection, connID: ObjectIdentifier, buffer: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else {
                 conn.cancel()
                 return
             }
             if error != nil {
+                self.cancelReadTimeout(connID)
+                self.activeConnections.removeValue(forKey: connID)
                 conn.cancel()
                 return
             }
@@ -160,10 +218,12 @@ public final class MCPServer: ObservableObject {
 
             switch Self.parseHTTPRequest(from: acc) {
             case .ok(let parsed):
-                self.routeHTTPRequest(parsed, on: conn)
+                self.cancelReadTimeout(connID)
+                self.routeHTTPRequest(parsed, on: conn, connID: connID)
                 return
 
             case .error(let status, let message):
+                self.cancelReadTimeout(connID)
                 let errBody = self.serializeJSON(["error": message])
                 self.sendHTTPResponse(
                     on: conn,
@@ -175,6 +235,7 @@ public final class MCPServer: ObservableObject {
 
             case .incomplete:
                 if acc.count > Self.maxBodyBytes + Self.maxHeaderBytes {
+                    self.cancelReadTimeout(connID)
                     let errBody = self.serializeJSON(["error": "Payload Too Large"])
                     self.sendHTTPResponse(
                         on: conn,
@@ -185,6 +246,7 @@ public final class MCPServer: ObservableObject {
                     return
                 }
                 if isComplete {
+                    self.cancelReadTimeout(connID)
                     if !acc.isEmpty {
                         let errBody = self.serializeJSON(["error": "Incomplete HTTP request"])
                         self.sendHTTPResponse(
@@ -194,11 +256,12 @@ public final class MCPServer: ObservableObject {
                             body: errBody
                         )
                     } else {
+                        self.activeConnections.removeValue(forKey: connID)
                         conn.cancel()
                     }
                     return
                 }
-                self.receiveHTTPRequest(on: conn, buffer: acc)
+                self.receiveHTTPRequest(on: conn, connID: connID, buffer: acc)
             }
         }
     }
@@ -244,11 +307,13 @@ public final class MCPServer: ObservableObject {
         }
 
         let bodyStart = headerRange.upperBound
-        let body: Data
+        var body = Data()
+        var parseWithContentLength = true
 
         if let rawTE = headers["transfer-encoding"]?.lowercased() {
             let encodings = rawTE.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             if encodings.contains("chunked") {
+                parseWithContentLength = false
                 switch decodeChunkedBody(from: data, startOffset: bodyStart) {
                 case .incomplete:
                     return .incomplete
@@ -258,30 +323,34 @@ public final class MCPServer: ObservableObject {
                     body = decoded
                 }
             } else if encodings == ["identity"] {
-                body = Data()
+                parseWithContentLength = true
             } else {
                 return .error(status: "400 Bad Request", message: "Unsupported Transfer-Encoding")
             }
-        } else if let rawCL = headers["content-length"] {
-            let trimmedCL = rawCL.trimmingCharacters(in: .whitespaces)
-            if trimmedCL.isEmpty || trimmedCL.hasPrefix("-") {
-                return .error(status: "400 Bad Request", message: "Invalid Content-Length")
+        }
+
+        if parseWithContentLength {
+            if let rawCL = headers["content-length"] {
+                let trimmedCL = rawCL.trimmingCharacters(in: .whitespaces)
+                if trimmedCL.isEmpty || trimmedCL.hasPrefix("-") {
+                    return .error(status: "400 Bad Request", message: "Invalid Content-Length")
+                }
+                guard trimmedCL.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                    return .error(status: "400 Bad Request", message: "Malformed Content-Length")
+                }
+                guard let cl64 = UInt64(trimmedCL), cl64 <= UInt64(maxBodyBytes) else {
+                    return .error(status: "413 Payload Too Large", message: "Content-Length exceeds 4MB limit")
+                }
+                let contentLength = Int(cl64)
+                // Safe arithmetic: 0 <= bodyStart <= 64KB+4 and 0 <= contentLength <= 4MB
+                let requiredEnd = bodyStart + contentLength
+                guard data.count >= requiredEnd else {
+                    return .incomplete
+                }
+                body = data.subdata(in: bodyStart..<requiredEnd)
+            } else {
+                body = Data()
             }
-            guard trimmedCL.allSatisfy({ $0.isASCII && $0.isNumber }) else {
-                return .error(status: "400 Bad Request", message: "Malformed Content-Length")
-            }
-            guard let cl64 = UInt64(trimmedCL), cl64 <= UInt64(maxBodyBytes) else {
-                return .error(status: "413 Payload Too Large", message: "Content-Length exceeds 4MB limit")
-            }
-            let contentLength = Int(cl64)
-            // Safe arithmetic: 0 <= bodyStart <= 64KB+4 and 0 <= contentLength <= 4MB
-            let requiredEnd = bodyStart + contentLength
-            guard data.count >= requiredEnd else {
-                return .incomplete
-            }
-            body = data.subdata(in: bodyStart..<requiredEnd)
-        } else {
-            body = Data()
         }
 
         var path = rawTarget
@@ -375,7 +444,62 @@ public final class MCPServer: ObservableObject {
         }
     }
 
-    private nonisolated func routeHTTPRequest(_ req: HTTPRequest, on conn: NWConnection) {
+    /// Validates that an HTTP `Host` header strictly targets a loopback address (`127.0.0.1`, `localhost`, `[::1]`) with optional `:port`.
+    public nonisolated static func isAllowedLoopbackHost(_ rawHost: String?) -> Bool {
+        guard let rawHost else { return false }
+        let host = rawHost.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !host.isEmpty else { return false }
+
+        if host.hasPrefix("[") {
+            if host == "[::1]" { return true }
+            guard host.hasPrefix("[::1]:") else { return false }
+            let portStr = String(host.dropFirst("[::1]:".count))
+            return isValidHostPort(portStr)
+        }
+
+        let parts = host.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return false }
+        let hostname = String(parts[0])
+        guard hostname == "127.0.0.1" || hostname == "localhost" else { return false }
+        if parts.count == 2 {
+            return isValidHostPort(String(parts[1]))
+        }
+        return true
+    }
+
+    private nonisolated static func isValidHostPort(_ portStr: String) -> Bool {
+        guard !portStr.isEmpty,
+              portStr.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(portStr),
+              (1...65535).contains(port) else {
+            return false
+        }
+        return true
+    }
+
+    /// Rejects any request carrying an `Origin` header or a non-loopback `Host` header with `403 Forbidden`.
+    public nonisolated static func validateRequestOriginAndHost(_ req: HTTPRequest) -> (status: String, message: String)? {
+        if req.headers["origin"] != nil {
+            return ("403 Forbidden", "Forbidden: Origin header is not allowed")
+        }
+        if !isAllowedLoopbackHost(req.headers["host"]) {
+            return ("403 Forbidden", "Forbidden: non-loopback Host header")
+        }
+        return nil
+    }
+
+    private nonisolated func routeHTTPRequest(_ req: HTTPRequest, on conn: NWConnection, connID: ObjectIdentifier) {
+        if let securityErr = Self.validateRequestOriginAndHost(req) {
+            let errBody = serializeJSON(["error": securityErr.message])
+            sendHTTPResponse(
+                on: conn,
+                status: securityErr.status,
+                contentType: "application/json; charset=utf-8",
+                body: errBody
+            )
+            return
+        }
+
         if req.method == "OPTIONS" {
             let allow = (req.path == "/mcp" || req.path == "/messages")
                 ? ["Allow: POST, OPTIONS"]
@@ -395,9 +519,19 @@ public final class MCPServer: ObservableObject {
             handleHealth(on: conn)
 
         case ("GET", "/sse"):
-            handleSSEConnect(on: conn)
+            handleSSEConnect(on: conn, connID: connID)
 
         case ("POST", "/mcp"):
+            guard req.headers["content-type"]?.lowercased().contains("application/json") == true else {
+                let errBody = serializeJSON(["error": "Unsupported Media Type: Content-Type must be application/json"])
+                sendHTTPResponse(
+                    on: conn,
+                    status: "415 Unsupported Media Type",
+                    contentType: "application/json; charset=utf-8",
+                    body: errBody
+                )
+                return
+            }
             incrementRequestCount()
             Task {
                 await self.handleJSONRPCHTTP(body: req.body, sseSessionId: nil, on: conn)
@@ -415,6 +549,16 @@ public final class MCPServer: ObservableObject {
             )
 
         case ("POST", "/messages"):
+            guard req.headers["content-type"]?.lowercased().contains("application/json") == true else {
+                let errBody = serializeJSON(["error": "Unsupported Media Type: Content-Type must be application/json"])
+                sendHTTPResponse(
+                    on: conn,
+                    status: "415 Unsupported Media Type",
+                    contentType: "application/json; charset=utf-8",
+                    body: errBody
+                )
+                return
+            }
             incrementRequestCount()
             let sessionId = req.queryItems["sessionId"]
             Task {
@@ -448,7 +592,7 @@ public final class MCPServer: ObservableObject {
     private nonisolated func handleHealth(on conn: NWConnection) {
         let snap = currentSettingsSnapshot()
         let allowedTools = activeAllowedTools(snapshot: snap)
-        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.2"
         let payload: [String: Any] = [
             "status": "ok",
             "name": "kkTools",
@@ -471,14 +615,24 @@ public final class MCPServer: ObservableObject {
 
     // MARK: - SSE Transport
 
-    private nonisolated func handleSSEConnect(on conn: NWConnection) {
+    private nonisolated func handleSSEConnect(on conn: NWConnection, connID: ObjectIdentifier) {
+        guard sseClients.count < Self.maxSSEClients else {
+            let errBody = serializeJSON(["error": "Service Unavailable: maximum SSE client limit reached"])
+            sendHTTPResponse(
+                on: conn,
+                status: "503 Service Unavailable",
+                contentType: "application/json; charset=utf-8",
+                body: errBody
+            )
+            return
+        }
+
         let sessionId = UUID().uuidString.lowercased()
         let headers = [
             "HTTP/1.1 200 OK",
             "Content-Type: text/event-stream; charset=utf-8",
             "Cache-Control: no-cache",
             "Connection: keep-alive",
-            "Access-Control-Allow-Origin: *",
             "",
             "event: endpoint",
             "data: /messages?sessionId=\(sessionId)",
@@ -494,6 +648,7 @@ public final class MCPServer: ObservableObject {
             switch state {
             case .failed, .cancelled:
                 self?.removeSSEClient(sessionId)
+                self?.cleanupConnection(connID)
             default:
                 break
             }
@@ -502,9 +657,28 @@ public final class MCPServer: ObservableObject {
         conn.send(content: Data(headers.utf8), completion: .contentProcessed { [weak self] err in
             if err != nil {
                 self?.removeSSEClient(sessionId)
+                self?.cleanupConnection(connID)
                 conn.cancel()
+            } else {
+                self?.watchSSEClientEOF(sessionId: sessionId, connID: connID, on: conn)
             }
         })
+    }
+
+    private nonisolated func watchSSEClientEOF(sessionId: String, connID: ObjectIdentifier, on conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
+            guard let self else {
+                conn.cancel()
+                return
+            }
+            if isComplete || error != nil {
+                self.removeSSEClient(sessionId)
+                self.cleanupConnection(connID)
+                conn.cancel()
+                return
+            }
+            self.watchSSEClientEOF(sessionId: sessionId, connID: connID, on: conn)
+        }
     }
 
     private nonisolated func removeSSEClient(_ sessionId: String) {
@@ -561,9 +735,11 @@ public final class MCPServer: ObservableObject {
                     if err != nil {
                         self?.removeSSEClient(sessionId)
                         conn.cancel()
+                        continuation.resume(returning: false)
+                    } else {
+                        continuation.resume(returning: true)
                     }
                 })
-                continuation.resume(returning: true)
             }
         }
     }
@@ -594,6 +770,11 @@ public final class MCPServer: ObservableObject {
         } else if let batch = parsed as? [Any] {
             guard !batch.isEmpty else {
                 let errObj = makeJSONRPCError(id: NSNull(), code: -32600, message: "Invalid Request: empty batch")
+                sendHTTPResponse(on: conn, status: "400 Bad Request", contentType: "application/json; charset=utf-8", body: serializeJSON(errObj))
+                return
+            }
+            guard batch.count <= Self.maxBatchSize else {
+                let errObj = makeJSONRPCError(id: NSNull(), code: -32600, message: "Invalid Request: batch size exceeds limit of \(Self.maxBatchSize)")
                 sendHTTPResponse(on: conn, status: "400 Bad Request", contentType: "application/json; charset=utf-8", body: serializeJSON(errObj))
                 return
             }
@@ -646,7 +827,7 @@ public final class MCPServer: ObservableObject {
                 ],
                 "serverInfo": [
                     "name": "kkTools",
-                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
+                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.2"
                 ]
             ]
             return isNotification ? nil : makeJSONRPCResult(id: id!, result: result)
@@ -895,10 +1076,7 @@ public final class MCPServer: ObservableObject {
         var headerLines = [
             "HTTP/1.1 \(status)",
             "Content-Type: \(contentType)",
-            "Content-Length: \(body.count)",
-            "Access-Control-Allow-Origin: *",
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id"
+            "Content-Length: \(body.count)"
         ]
         headerLines.append(contentsOf: extraHeaders)
         headerLines.append("Connection: close")
@@ -906,9 +1084,11 @@ public final class MCPServer: ObservableObject {
         headerLines.append("")
         let header = headerLines.joined(separator: "\r\n")
 
+        let connID = ObjectIdentifier(conn)
         var packet = Data(header.utf8)
         packet.append(body)
-        conn.send(content: packet, completion: .contentProcessed { _ in
+        conn.send(content: packet, completion: .contentProcessed { [weak self] _ in
+            self?.cleanupConnection(connID)
             conn.cancel()
         })
     }

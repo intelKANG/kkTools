@@ -368,19 +368,24 @@ public struct AIMCPView: View {
     }
 
     private func stdioMCPConfigJSON() -> String {
-        let bridgePath = mcpBridgeExecutablePath
-        return """
-        {
-          "mcpServers": {
-            "kktools": {
-              "command": "\(bridgePath)",
-              "env": {
-                "KKTOOL_MCP_URL": "http://127.0.0.1:\(settings.mcpPort)/mcp"
-              }
-            }
-          }
+        let payload: [String: Any] = [
+            "mcpServers": [
+                "kktools": [
+                    "command": mcpBridgeExecutablePath,
+                    "env": [
+                        "KKTOOL_MCP_URL": "http://127.0.0.1:\(settings.mcpPort)/mcp"
+                    ]
+                ]
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: payload,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ),
+        let json = String(data: data, encoding: .utf8) else {
+            return "{}"
         }
-        """
+        return json
     }
 
     private func httpMCPConfigJSON() -> String {

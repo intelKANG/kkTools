@@ -59,6 +59,11 @@ public final class FinderSync: FIFinderSync {
     /// Deterministic integer tag -> editor bundle identifier map for `用编辑器打开 ▸`.
     private var editorBundleByTag: [Int: String] = [:]
 
+    /// Short-TTL cache for installed editors so right-clicking in Finder avoids 11 LaunchServices lookups per click.
+    private var cachedInstalledEditors: [(bundleID: String, name: String, appURL: URL)]?
+    private var cachedInstalledEditorsTimestamp: TimeInterval = 0
+    private static let installedEditorsCacheTTL: TimeInterval = 60.0
+
     /// True when the contextual menu was invoked inside another app's Open/Save dialog,
     /// where the dialog's appearance can differ from the system appearance.
     private var inOpenOrSaveDialog: Bool = false
@@ -116,6 +121,7 @@ public final class FinderSync: FIFinderSync {
     }
 
     @objc private func handleWorkspaceOrPrefsChange(_ notification: Notification?) {
+        cachedInstalledEditors = nil
         refreshMonitoredDirectories()
     }
 
@@ -415,6 +421,11 @@ public final class FinderSync: FIFinderSync {
     }
 
     private func installedEditors() -> [(bundleID: String, name: String, appURL: URL)] {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedInstalledEditors,
+           (now - cachedInstalledEditorsTimestamp) < Self.installedEditorsCacheTTL {
+            return cached
+        }
         var result: [(bundleID: String, name: String, appURL: URL)] = []
         for desc in Self.editorDescriptors {
             if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: desc.bundleID) {
@@ -423,6 +434,8 @@ public final class FinderSync: FIFinderSync {
                 result.append((desc.bundleID, desc.name, URL(fileURLWithPath: desc.appPath)))
             }
         }
+        cachedInstalledEditors = result
+        cachedInstalledEditorsTimestamp = now
         return result
     }
 

@@ -65,6 +65,16 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
         self.isBootstrapping = false
     }
 
+    deinit {
+        pendingLaunchWorkItem?.cancel()
+        pendingLaunchWorkItem = nil
+        activeOverlayTask?.cancel()
+        activeOverlayTask = nil
+        delayCaptureTask?.cancel()
+        delayCaptureTask = nil
+        activeColorSampler = nil
+    }
+
     // MARK: - Lifecycle
 
     public func start() {
@@ -723,7 +733,7 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
                 return win.owningApplication?.processID != myPID && win.windowLayer == 0
             }) {
                 let filter = SCContentFilter(desktopIndependentWindow: window)
-                let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+                let scale = Self.backingScaleFactor(forCGWindowFrame: window.frame)
                 let config = SCStreamConfiguration()
                 config.width = max(1, Int(round(window.frame.width * scale)))
                 config.height = max(1, Int(round(window.frame.height * scale)))
@@ -748,6 +758,26 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
         config.showsCursor = false
         let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         return (img, "main_screen", scale)
+    }
+
+    private static func backingScaleFactor(forCGWindowFrame windowFrame: CGRect) -> CGFloat {
+        var bestScreen: NSScreen?
+        var bestArea: CGFloat = 0
+        for screen in NSScreen.screens {
+            guard let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+                continue
+            }
+            let displayBounds = CGDisplayBounds(displayID)
+            let overlap = displayBounds.intersection(windowFrame)
+            if !overlap.isNull && !overlap.isEmpty {
+                let area = overlap.width * overlap.height
+                if area > bestArea {
+                    bestArea = area
+                    bestScreen = screen
+                }
+            }
+        }
+        return bestScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
     }
 
     // MARK: - Vision OCR & Dual-Engine QR/Barcode Detection

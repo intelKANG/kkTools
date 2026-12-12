@@ -302,6 +302,10 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     /// Optional version string skipped by the user.
     public var skippedUpdateVersion: String
 
+    public static func clampMCPPort(_ port: Int) -> Int {
+        min(max(port, 1024), 65535)
+    }
+
     public init(
         enabledModules: Set<String>,
         mcpEnabled: Bool,
@@ -324,7 +328,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
     ) {
         self.enabledModules = enabledModules
         self.mcpEnabled = mcpEnabled
-        self.mcpPort = mcpPort
+        self.mcpPort = Self.clampMCPPort(mcpPort)
         self.mcpAllowedModules = mcpAllowedModules
         self.mcpAllowWriteOps = mcpAllowWriteOps
         self.hotkeys = hotkeys
@@ -381,7 +385,7 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.enabledModules = try c.decodeIfPresent(Set<String>.self, forKey: .enabledModules) ?? def.enabledModules
         self.mcpEnabled = try c.decodeIfPresent(Bool.self, forKey: .mcpEnabled) ?? def.mcpEnabled
-        self.mcpPort = try c.decodeIfPresent(Int.self, forKey: .mcpPort) ?? def.mcpPort
+        self.mcpPort = Self.clampMCPPort(try c.decodeIfPresent(Int.self, forKey: .mcpPort) ?? def.mcpPort)
         self.mcpAllowedModules = try c.decodeIfPresent(Set<String>.self, forKey: .mcpAllowedModules) ?? def.mcpAllowedModules
         self.mcpAllowWriteOps = try c.decodeIfPresent(Bool.self, forKey: .mcpAllowWriteOps) ?? def.mcpAllowWriteOps
         self.hotkeys = try c.decodeIfPresent([String: HotkeyBinding].self, forKey: .hotkeys) ?? def.hotkeys
@@ -489,9 +493,23 @@ public final class SettingsStore: ObservableObject {
         "Note.md"
     ]
 
-    @Published public var enabledModules: Set<String> { didSet { persistIfReady() } }
+    @Published public var enabledModules: Set<String> {
+        didSet {
+            guard oldValue != enabledModules else { return }
+            persistIfReady(syncFinder: true)
+        }
+    }
     @Published public var mcpEnabled: Bool { didSet { persistIfReady() } }
-    @Published public var mcpPort: Int { didSet { persistIfReady() } }
+    @Published public var mcpPort: Int {
+        didSet {
+            let clamped = SettingsSnapshot.clampMCPPort(mcpPort)
+            if mcpPort != clamped {
+                mcpPort = clamped
+                return
+            }
+            persistIfReady()
+        }
+    }
     @Published public var mcpAllowedModules: Set<String> { didSet { persistIfReady() } }
     @Published public var mcpAllowWriteOps: Bool { didSet { persistIfReady() } }
     @Published public var hotkeys: [String: HotkeyBinding] { didSet { persistIfReady() } }
@@ -528,7 +546,12 @@ public final class SettingsStore: ObservableObject {
             persistIfReady()
         }
     }
-    @Published public var customTemplatesDir: String { didSet { persistIfReady() } }
+    @Published public var customTemplatesDir: String {
+        didSet {
+            guard oldValue != customTemplatesDir else { return }
+            persistIfReady(syncFinder: true)
+        }
+    }
     @Published public var autoCheckUpdates: Bool { didSet { persistIfReady() } }
     @Published public var updateMirrorMode: String { didSet { persistIfReady() } }
     @Published public var lastUpdateCheckTimestamp: TimeInterval { didSet { persistIfReady() } }
@@ -551,7 +574,18 @@ public final class SettingsStore: ObservableObject {
         self.configURL = resolvedConfig
         self.finderMirrorURL = resolvedFinder
 
-        let loaded = Self.loadSnapshot(from: resolvedConfig) ?? SettingsSnapshot.makeDefault()
+        let loaded: SettingsSnapshot
+        if let parsed = Self.loadSnapshot(from: resolvedConfig) {
+            loaded = parsed
+        } else {
+            if FileManager.default.fileExists(atPath: resolvedConfig.path) {
+                let timestamp = Int(Date().timeIntervalSince1970)
+                let backupName = "\(resolvedConfig.lastPathComponent).corrupt.\(timestamp).bak"
+                let backupURL = resolvedConfig.deletingLastPathComponent().appendingPathComponent(backupName)
+                try? FileManager.default.copyItem(at: resolvedConfig, to: backupURL)
+            }
+            loaded = SettingsSnapshot.makeDefault()
+        }
         self._snapshot = loaded
 
         self.enabledModules = loaded.enabledModules
@@ -589,7 +623,7 @@ public final class SettingsStore: ObservableObject {
         return SettingsSnapshot(
             enabledModules: enabledModules,
             mcpEnabled: mcpEnabled,
-            mcpPort: mcpPort,
+            mcpPort: SettingsSnapshot.clampMCPPort(mcpPort),
             mcpAllowedModules: mcpAllowedModules,
             mcpAllowWriteOps: mcpAllowWriteOps,
             hotkeys: hotkeys,
@@ -607,12 +641,12 @@ public final class SettingsStore: ObservableObject {
         )
     }
 
-    private func persistIfReady() {
+    private func persistIfReady(syncFinder: Bool = false) {
         guard isLoaded else { return }
-        persist()
+        persist(syncFinder: syncFinder)
     }
 
-    public func persist() {
+    public func persist(syncFinder: Bool = true) {
         let snap = makeSnapshot()
         snapshotLock.lock()
         _snapshot = snap
@@ -626,7 +660,9 @@ public final class SettingsStore: ObservableObject {
         if let data = try? encoder.encode(snap) {
             try? data.write(to: configURL, options: .atomic)
         }
-        syncFinderMirror(using: snap)
+        if syncFinder {
+            syncFinderMirror(using: snap)
+        }
     }
 
     /// Updates `~/.kktool/finder_config.json` with authoritative `enabled` + full `templateNames`
@@ -681,12 +717,6 @@ public final class SettingsStore: ObservableObject {
         if let data = try? encoder.encode(mirror) {
             try? data.write(to: finderMirrorURL, options: .atomic)
         }
-
-        if let defaults = UserDefaults(suiteName: Self.sharedDefaultsSuite) {
-            defaults.set(mirror.enabled, forKey: "finderEnabled")
-            defaults.set(mirror.templatesDir, forKey: "templatesDir")
-            defaults.set(mirror.templateNames, forKey: "templateNames")
-        }
     }
 
     /// Convenience helper for `FinderActionsModule` whenever templates are added, created, or deleted.
@@ -732,7 +762,7 @@ public final class SettingsStore: ObservableObject {
         var snap = SettingsSnapshot.makeDefault()
         if let arr = obj["enabledModules"] as? [String] { snap.enabledModules = Set(arr) }
         if let v = obj["mcpEnabled"] as? Bool { snap.mcpEnabled = v }
-        if let v = obj["mcpPort"] as? Int { snap.mcpPort = v }
+        if let v = obj["mcpPort"] as? Int { snap.mcpPort = SettingsSnapshot.clampMCPPort(v) }
         if let arr = obj["mcpAllowedModules"] as? [String] { snap.mcpAllowedModules = Set(arr) }
         if let v = obj["mcpAllowWriteOps"] as? Bool { snap.mcpAllowWriteOps = v }
         if let hkDict = obj["hotkeys"] as? [String: Any] {

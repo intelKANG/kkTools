@@ -1361,8 +1361,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         filter.setValue(clamped, forKey: kCIInputImageKey)
         filter.setValue(filterVal, forKey: filterKey)
         guard let out = filter.outputImage?.cropped(to: ci.extent) else { return nil }
-        let ctx = CIContext(options: [.useSoftwareRenderer: false])
-        guard let cg = ctx.createCGImage(out, from: ci.extent) else { return nil }
+        guard let cg = CaptureRenderer.sharedCIContext.createCGImage(out, from: ci.extent) else { return nil }
         let img = NSImage(cgImage: cg, size: bounds.size)
         mosaicPreviewCache[key] = img
         return img
@@ -2103,7 +2102,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
                 cornerRadius: cornerRadius,
                 addBorder1px: addBorder1px
             )
-            : cropped
+            : Self.detachCroppedImage(cropped)
 
         let globalSelectionRect = CGRect(
             x: screen.frame.minX + sel.minX,
@@ -2112,6 +2111,28 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             height: sel.height
         )
         onAction?(finalImage, scaleFactor, globalSelectionRect, action)
+    }
+
+    /// Redraws a `CGImage.cropping(to:)` sub-image into a fresh tightly-sized bitmap context
+    /// so the backing 5K/6K full-screen `IOSurface` (60–75 MB) can be released immediately.
+    private static func detachCroppedImage(_ cropped: CGImage) -> CGImage {
+        let width = cropped.width
+        let height = cropped.height
+        guard width > 0, height > 0 else { return cropped }
+        let colorSpace = cropped.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return cropped
+        }
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage() ?? cropped
     }
 
     private func normalizedPoint(_ pt: CGPoint, in rect: CGRect) -> CGPoint {

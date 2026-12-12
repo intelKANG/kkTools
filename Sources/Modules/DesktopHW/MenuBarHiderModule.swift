@@ -108,10 +108,15 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
     private var lastMeasuredAppMenuRightX: CGFloat?
     private var lastAdaptiveAccepted: Bool?
     private var adaptiveGeneration: UInt64 = 0
+    private struct OverflowScreenCacheKey: Hashable {
+        let screenID: UInt32
+        let screenWidth: Int
+    }
+
+    private let axProbeQueue = DispatchQueue(label: "com.kang.kktool.menubarhider.ax", qos: .userInitiated)
     private var overflowAutosaveSeq: Int = 0
     private var overflowAutosaveNameInUse: String?
-    private var cachedOverflowPreferredPos: Double?
-    private var cachedOverflowOffsetKey: CGFloat?
+    private var cachedOverflowPreferredPositions: [OverflowScreenCacheKey: (offset: CGFloat, pos: Double)] = [:]
     private var isBootstrapping: Bool = true
 
     public convenience override init() {
@@ -126,6 +131,25 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         self.config = Self.loadConfig(from: dir.appendingPathComponent("menubar_hider_config.json"))
         super.init()
         self.isBootstrapping = false
+    }
+
+    deinit {
+        autoCollapseTimer?.invalidate()
+        autoCollapseTimer = nil
+        launchCollapseWorkItem?.cancel()
+        launchCollapseWorkItem = nil
+        deferredInstallWorkItem?.cancel()
+        deferredInstallWorkItem = nil
+        adaptiveVerifyWorkItem?.cancel()
+        adaptiveVerifyWorkItem = nil
+        if let obs = appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appActivateObserver = nil
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenParamsObserver = nil
+        }
     }
 
     // MARK: - Pure Static Position Validation Helpers (Unit-Testable)
@@ -292,8 +316,7 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         savedAlwaysAnchorMaxX = nil
         savedAlwaysOffsetFromToggle = nil
         activeAdaptiveCollapseLength = nil
-        cachedOverflowPreferredPos = nil
-        cachedOverflowOffsetKey = nil
+        cachedOverflowPreferredPositions.removeAll()
         isRunning = false
         isCollapsed = false
         isShowingAlwaysHidden = false
@@ -523,9 +546,9 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
            Self.isStatusItemFrameOnScreen(sepFrame, screenFrames: [screen]),
            Self.isStatusItemFrameOnScreen(togFrame, screenFrames: [screen]) {
             let offset = max(0, togFrame.minX - sepFrame.maxX)
-            if let prevOffset = cachedOverflowOffsetKey, abs(prevOffset - offset) > 6.0 {
-                cachedOverflowPreferredPos = nil
-                cachedOverflowOffsetKey = nil
+            let screenKey = overflowCacheKey(for: screen)
+            if let prev = cachedOverflowPreferredPositions[screenKey], abs(prev.offset - offset) > 6.0 {
+                cachedOverflowPreferredPositions.removeValue(forKey: screenKey)
             }
             savedPrimaryOffsetFromToggle = offset
             savedPrimaryAnchorMaxX = sepFrame.maxX
@@ -586,8 +609,8 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         }
         if let activeOverflow = overflowAutosaveNameInUse {
             userDefaults.removeObject(forKey: "NSStatusItem Preferred Position \(activeOverflow)")
+            userDefaults.removeObject(forKey: "NSStatusItem Visible \(activeOverflow)")
         }
-        userDefaults.synchronize()
 
         adaptiveGeneration &+= 1
         cancelAutoCollapseTimer()
@@ -595,8 +618,7 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         savedPrimaryOffsetFromToggle = nil
         savedAlwaysAnchorMaxX = nil
         savedAlwaysOffsetFromToggle = nil
-        cachedOverflowPreferredPos = nil
-        cachedOverflowOffsetKey = nil
+        cachedOverflowPreferredPositions.removeAll()
         isCollapsed = false
         isShowingAlwaysHidden = false
         hasPositionWarning = false
@@ -688,6 +710,7 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         }
         if let name = overflowAutosaveNameInUse {
             userDefaults.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
+            userDefaults.removeObject(forKey: "NSStatusItem Visible \(name)")
             overflowAutosaveNameInUse = nil
         }
     }
@@ -744,27 +767,39 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
                 if Self.usesAdaptiveExactFitSpacer,
                    let context = liveAnchorContext(offsetFromToggle: savedPrimaryOffsetFromToggle, fallbackItem: sep) {
                     savedPrimaryAnchorMaxX = context.anchorMaxX
-                    let appRight = Self.measureFrontmostAppMenuRightEdge(defaultScreenMinX: context.screen.minX)
-                    lastMeasuredAppMenuRightX = appRight
-                    let plan = Self.computeDualSpacerPlan(
-                        anchorMaxX: context.anchorMaxX,
-                        appMenuRightEdge: appRight,
-                        screenFrame: context.screen
-                    )
-                    sep.length = plan.primary
-                    schedulePrimaryAdaptiveFit(
-                        generation: gen,
-                        item: sep,
-                        anchorMaxX: context.anchorMaxX,
-                        screenFrame: context.screen,
-                        appMenuRightEdge: appRight,
-                        low: Self.expandedSeparatorLength,
-                        high: plan.primary,
-                        bestAccepted: nil,
-                        currentAttempt: plan.primary,
-                        remainingSteps: 8,
-                        allowOverflowFollowUp: true
-                    )
+                    let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    axProbeQueue.async { [weak self] in
+                        let appRight = Self.measureFrontmostAppMenuRightEdge(
+                            frontPID: frontPID,
+                            defaultScreenMinX: context.screen.minX
+                        )
+                        Task { @MainActor [weak self] in
+                            guard let self, let sep = self.separatorItem,
+                                  self.isRunning, self.isCollapsed, self.adaptiveGeneration == gen else {
+                                return
+                            }
+                            self.lastMeasuredAppMenuRightX = appRight
+                            let plan = Self.computeDualSpacerPlan(
+                                anchorMaxX: context.anchorMaxX,
+                                appMenuRightEdge: appRight,
+                                screenFrame: context.screen
+                            )
+                            sep.length = plan.primary
+                            self.schedulePrimaryAdaptiveFit(
+                                generation: gen,
+                                item: sep,
+                                anchorMaxX: context.anchorMaxX,
+                                screenFrame: context.screen,
+                                appMenuRightEdge: appRight,
+                                low: Self.expandedSeparatorLength,
+                                high: plan.primary,
+                                bestAccepted: nil,
+                                currentAttempt: plan.primary,
+                                remainingSteps: 8,
+                                allowOverflowFollowUp: true
+                            )
+                        }
+                    }
                 } else {
                     sep.length = Self.collapsedSeparatorLength
                 }
@@ -802,29 +837,41 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
                    Self.usesAdaptiveExactFitSpacer,
                    let context = liveAnchorContext(offsetFromToggle: savedAlwaysOffsetFromToggle, fallbackItem: always) {
                     savedAlwaysAnchorMaxX = context.anchorMaxX
-                    let appRight = Self.measureFrontmostAppMenuRightEdge(defaultScreenMinX: context.screen.minX)
-                    lastMeasuredAppMenuRightX = appRight
-                    let plan = Self.computeDualSpacerPlan(
-                        anchorMaxX: context.anchorMaxX,
-                        appMenuRightEdge: appRight,
-                        screenFrame: context.screen
-                    )
-                    always.length = plan.primary
                     adaptiveGeneration &+= 1
                     let gen = adaptiveGeneration
-                    schedulePrimaryAdaptiveFit(
-                        generation: gen,
-                        item: always,
-                        anchorMaxX: context.anchorMaxX,
-                        screenFrame: context.screen,
-                        appMenuRightEdge: appRight,
-                        low: Self.expandedSeparatorLength,
-                        high: plan.primary,
-                        bestAccepted: nil,
-                        currentAttempt: plan.primary,
-                        remainingSteps: 8,
-                        allowOverflowFollowUp: false
-                    )
+                    let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    axProbeQueue.async { [weak self] in
+                        let appRight = Self.measureFrontmostAppMenuRightEdge(
+                            frontPID: frontPID,
+                            defaultScreenMinX: context.screen.minX
+                        )
+                        Task { @MainActor [weak self] in
+                            guard let self, let always = self.alwaysHiddenItem,
+                                  self.isRunning, !self.isCollapsed, self.adaptiveGeneration == gen else {
+                                return
+                            }
+                            self.lastMeasuredAppMenuRightX = appRight
+                            let plan = Self.computeDualSpacerPlan(
+                                anchorMaxX: context.anchorMaxX,
+                                appMenuRightEdge: appRight,
+                                screenFrame: context.screen
+                            )
+                            always.length = plan.primary
+                            self.schedulePrimaryAdaptiveFit(
+                                generation: gen,
+                                item: always,
+                                anchorMaxX: context.anchorMaxX,
+                                screenFrame: context.screen,
+                                appMenuRightEdge: appRight,
+                                low: Self.expandedSeparatorLength,
+                                high: plan.primary,
+                                bestAccepted: nil,
+                                currentAttempt: plan.primary,
+                                remainingSteps: 8,
+                                allowOverflowFollowUp: false
+                            )
+                        }
+                    }
                 } else {
                     always.length = isCollapsed ? Self.expandedSeparatorLength : Self.collapsedSeparatorLength
                 }
@@ -982,9 +1029,10 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
     ) {
         guard isRunning, isCollapsed, adaptiveGeneration == generation else { return }
 
+        let screenKey = overflowCacheKey(for: screenFrame)
         let initialGuess: Double
-        if let cached = cachedOverflowPreferredPos {
-            initialGuess = cached
+        if let cached = cachedOverflowPreferredPositions[screenKey] {
+            initialGuess = cached.pos
         } else {
             let savedSepPref = userDefaults.double(forKey: "NSStatusItem Preferred Position \(Self.separatorAutosaveName)")
             if savedSepPref > 0 {
@@ -1025,7 +1073,6 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         let name = "com.kang.kktool.hiddenbar.overflow.\(overflowAutosaveSeq)"
         overflowAutosaveNameInUse = name
         userDefaults.set(candidatePos, forKey: "NSStatusItem Preferred Position \(name)")
-        userDefaults.synchronize()
 
         let item = NSStatusBar.system.statusItem(withLength: Self.expandedSeparatorLength)
         item.autosaveName = name
@@ -1101,8 +1148,11 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
 
                 // Adjacent immediately to the left of primaryItem (`gap ≈ 0`)!
                 if f2OnScreen && abs(gap) <= 4.0 && abs(f1.maxX - anchorMaxX) <= 4.0 {
-                    self.cachedOverflowPreferredPos = candidatePos
-                    self.cachedOverflowOffsetKey = self.savedPrimaryOffsetFromToggle
+                    let screenKey = self.overflowCacheKey(for: screenFrame)
+                    self.cachedOverflowPreferredPositions[screenKey] = (
+                        offset: self.savedPrimaryOffsetFromToggle ?? 0,
+                        pos: candidatePos
+                    )
                     let cap = Self.singleSpacerMaxLength(forScreenWidth: screenFrame.width)
                     let desiredOverflow = min(
                         cap,
@@ -1236,36 +1286,61 @@ public final class MenuBarHiderModule: NSObject, ObservableObject, @preconcurren
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
     }
 
+    private func overflowCacheKey(for screenFrame: NSRect) -> OverflowScreenCacheKey {
+        let matched = NSScreen.screens.first { screen in
+            abs(screen.frame.origin.x - screenFrame.origin.x) <= 2.0
+                && abs(screen.frame.origin.y - screenFrame.origin.y) <= 2.0
+                && abs(screen.frame.width - screenFrame.width) <= 2.0
+        }
+        let screenID = (matched?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        return OverflowScreenCacheKey(screenID: screenID, screenWidth: Int(round(screenFrame.width)))
+    }
+
     /// Reads the rightmost X coordinate of the frontmost application's menu bar via Accessibility (`kAXMenuBarAttribute`).
-    private static func measureFrontmostAppMenuRightEdge(defaultScreenMinX: CGFloat) -> CGFloat {
-        guard let front = NSWorkspace.shared.frontmostApplication else {
+    /// Runs off `@MainActor` with a 0.5s AX messaging timeout and safe CoreFoundation type checks.
+    private nonisolated static func measureFrontmostAppMenuRightEdge(
+        frontPID: pid_t?,
+        defaultScreenMinX: CGFloat
+    ) -> CGFloat {
+        guard let pid = frontPID else {
             return defaultScreenMinX + 360
         }
-        let appEl = AXUIElementCreateApplication(front.processIdentifier)
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.5)
         var mbRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &mbRef) == .success,
-              let mb = mbRef else {
+              let mb = mbRef,
+              CFGetTypeID(mb) == AXUIElementGetTypeID() else {
             return defaultScreenMinX + 360
         }
+        let menuBarEl = unsafeBitCast(mb, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(menuBarEl, 0.5)
+
         var childrenRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(mb as! AXUIElement, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+        guard AXUIElementCopyAttributeValue(menuBarEl, kAXChildrenAttribute as CFString, &childrenRef) == .success,
               let children = childrenRef as? [AXUIElement],
               !children.isEmpty else {
             return defaultScreenMinX + 360
         }
         var maxX = defaultScreenMinX + 120
         for child in children {
+            AXUIElementSetMessagingTimeout(child, 0.5)
             var posRef: CFTypeRef?
             var sizeRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &posRef) == .success,
                AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &sizeRef) == .success,
                let pv = posRef,
-               let sv = sizeRef {
+               let sv = sizeRef,
+               CFGetTypeID(pv) == AXValueGetTypeID(),
+               CFGetTypeID(sv) == AXValueGetTypeID() {
+                let posVal = unsafeBitCast(pv, to: AXValue.self)
+                let sizeVal = unsafeBitCast(sv, to: AXValue.self)
                 var pt = CGPoint.zero
                 var sz = CGSize.zero
-                AXValueGetValue(pv as! AXValue, .cgPoint, &pt)
-                AXValueGetValue(sv as! AXValue, .cgSize, &sz)
-                maxX = max(maxX, pt.x + sz.width)
+                if AXValueGetValue(posVal, .cgPoint, &pt),
+                   AXValueGetValue(sizeVal, .cgSize, &sz) {
+                    maxX = max(maxX, pt.x + sz.width)
+                }
             }
         }
         return maxX

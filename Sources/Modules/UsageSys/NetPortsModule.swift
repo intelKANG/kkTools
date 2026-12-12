@@ -181,18 +181,25 @@ public final class NetPortsModule: ObservableObject, KKModule {
     private struct InterfaceSample64 {
         var rx: UInt64
         var tx: UInt64
+        var is64Bit: Bool = false
     }
 
     private var trackedPrimaryInterface: String = ""
     private var previousPrimarySample: InterfaceSample64?
     private var previousFallbackSamples: [String: InterfaceSample64] = [:]
     private var lastSampleTime: TimeInterval = 0
+    private var dynamicStore: SCDynamicStore?
+    private var cachedPrimaryInterface: String?
+    private var cachedPrimaryInterfaceTime: TimeInterval = 0
     private var currentDayKey: String = ""
     private var accumulatedRx: Int64 = 0
     private var accumulatedTx: Int64 = 0
     private var liveRxSpeed: Double = 0
     private var liveTxSpeed: Double = 0
     private var ticksSinceLastPersist: Int = 0
+
+    private let portsFetchLock = NSLock()
+    private var inFlightPortsTask: Task<[ListeningPortInfo], Error>?
 
     private static let excludedInterfacePrefixes: [String] = [
         "lo", "utun", "awdl", "llw", "bridge", "gif", "stf", "anpi", "ipsec", "ppp", "tun", "tap", "wg", "vmnet", "vmenet"
@@ -208,11 +215,24 @@ public final class NetPortsModule: ObservableObject, KKModule {
         self.accumulatedTx = loaded.tx
         self.todayRxBytes = loaded.rx
         self.todayTxBytes = loaded.tx
-        self.primaryInterfaceName = Self.resolvePrimaryPhysicalInterface() ?? ""
+        self.dynamicStore = SCDynamicStoreCreate(nil, "com.kang.kktool.netports" as CFString, nil, nil)
+        let resolved = Self.resolvePrimaryPhysicalInterface(using: self.dynamicStore)
+        self.cachedPrimaryInterface = resolved
+        self.cachedPrimaryInterfaceTime = ProcessInfo.processInfo.systemUptime
+        self.primaryInterfaceName = resolved ?? ""
     }
 
     deinit {
-        stop()
+        pollTimer?.cancel()
+        pollTimer = nil
+        let task = portsFetchLock.withLock { () -> Task<[ListeningPortInfo], Error>? in
+            let current = inFlightPortsTask
+            inFlightPortsTask = nil
+            return current
+        }
+        task?.cancel()
+        persistDailyTrafficLocked()
+        dynamicStore = nil
     }
 
     // MARK: - KKModule Lifecycle
@@ -236,7 +256,15 @@ public final class NetPortsModule: ObservableObject, KKModule {
             initialRx = loaded.rx
             initialTx = loaded.tx
 
-            if let primary = Self.resolvePrimaryPhysicalInterface(),
+            if dynamicStore == nil {
+                dynamicStore = SCDynamicStoreCreate(nil, "com.kang.kktool.netports" as CFString, nil, nil)
+            }
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            let resolvedPrimaryIface = Self.resolvePrimaryPhysicalInterface(using: dynamicStore)
+            cachedPrimaryInterface = resolvedPrimaryIface
+            cachedPrimaryInterfaceTime = nowUptime
+
+            if let primary = resolvedPrimaryIface,
                let counters = Self.readInterfaceCounters(for: primary) {
                 trackedPrimaryInterface = primary
                 previousPrimarySample = counters
@@ -249,7 +277,7 @@ public final class NetPortsModule: ObservableObject, KKModule {
                 resolvedPrimary = previousFallbackSamples.keys.sorted().first ?? ""
             }
 
-            lastSampleTime = now.timeIntervalSince1970
+            lastSampleTime = nowUptime
             ticksSinceLastPersist = 0
 
             let timer = DispatchSource.makeTimerSource(queue: pollQueue)
@@ -280,10 +308,20 @@ public final class NetPortsModule: ObservableObject, KKModule {
             trackedPrimaryInterface = ""
             previousPrimarySample = nil
             previousFallbackSamples.removeAll()
+            cachedPrimaryInterface = nil
+            cachedPrimaryInterfaceTime = 0
+            dynamicStore = nil
             liveRxSpeed = 0
             liveTxSpeed = 0
         }
-        publishOnMain {
+        let task = portsFetchLock.withLock { () -> Task<[ListeningPortInfo], Error>? in
+            let current = inFlightPortsTask
+            inFlightPortsTask = nil
+            return current
+        }
+        task?.cancel()
+        publishOnMain { [weak self] in
+            guard let self else { return }
             self.isRunning = false
             self.rxBytesPerSec = 0
             self.txBytesPerSec = 0
@@ -364,14 +402,21 @@ public final class NetPortsModule: ObservableObject, KKModule {
                 isWriteOperation: true,
                 handler: { [weak self] args in
                     guard let self else { throw KKError("NetPortsModule unavailable") }
-                    guard let rawPid = (args["pid"] as? Int) ?? (args["pid"] as? Double).map(Int.init) else {
-                        throw KKError("缺少必需整数参数 pid", code: -32602)
+                    let parsedPid: Int32?
+                    if let intVal = args["pid"] as? Int {
+                        parsedPid = Int32(exactly: intVal)
+                    } else if let doubleVal = args["pid"] as? Double, doubleVal.isFinite {
+                        parsedPid = Int32(exactly: doubleVal)
+                    } else {
+                        parsedPid = nil
                     }
-                    let pid = Int32(rawPid)
+                    guard let pid = parsedPid else {
+                        throw KKError("缺少必需有效整数参数 pid", code: -32602)
+                    }
                     let signalUsed = try await self.killProcess(pid: pid)
                     return [
                         "status": "terminated",
-                        "pid": rawPid,
+                        "pid": Int(pid),
                         "signal": signalUsed
                     ] as [String: Any]
                 }
@@ -381,11 +426,23 @@ public final class NetPortsModule: ObservableObject, KKModule {
 
     // MARK: - Primary Interface & 64-Bit Traffic Sampling (`exelban/stats` Absorption)
 
+    private func resolveCachedPrimaryInterfaceLocked(nowUptime: TimeInterval) -> String? {
+        if let cached = cachedPrimaryInterface, (nowUptime - cachedPrimaryInterfaceTime) < 30.0 {
+            return cached
+        }
+        if dynamicStore == nil {
+            dynamicStore = SCDynamicStoreCreate(nil, "com.kang.kktool.netports" as CFString, nil, nil)
+        }
+        let resolved = Self.resolvePrimaryPhysicalInterface(using: dynamicStore)
+        cachedPrimaryInterface = resolved
+        cachedPrimaryInterfaceTime = nowUptime
+        return resolved
+    }
+
     private func sampleTrafficTick() {
         let nowDate = Date()
-        let nowTs = nowDate.timeIntervalSince1970
-        let elapsed = max(0.5, nowTs - lastSampleTime)
-        lastSampleTime = nowTs
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let elapsed = max(0.5, nowUptime - lastSampleTime)
 
         // Handle midnight rollover
         let todayKey = Self.localDayKey(for: nowDate)
@@ -403,8 +460,22 @@ public final class NetPortsModule: ObservableObject, KKModule {
         var deltaTx: UInt64 = 0
         var activeInterfaceLabel = ""
 
-        if let primary = Self.resolvePrimaryPhysicalInterface(),
-           let current = Self.readInterfaceCounters(for: primary) {
+        var primaryCandidate = resolveCachedPrimaryInterfaceLocked(nowUptime: nowUptime)
+        var primaryCounters = primaryCandidate.flatMap { Self.readInterfaceCounters(for: $0) }
+        if primaryCandidate != nil && primaryCounters == nil {
+            // Cached interface may have gone down; refresh SCDynamicStore immediately
+            cachedPrimaryInterfaceTime = 0
+            primaryCandidate = resolveCachedPrimaryInterfaceLocked(nowUptime: nowUptime)
+            primaryCounters = primaryCandidate.flatMap { Self.readInterfaceCounters(for: $0) }
+        }
+
+        if let primary = primaryCandidate, let current = primaryCounters {
+            // Guard against 64-bit -> 32-bit fallback phantom spike: skip this tick rather than overwriting 64-bit baseline
+            if trackedPrimaryInterface == primary,
+               let prev = previousPrimarySample,
+               prev.is64Bit && !current.is64Bit {
+                return
+            }
             activeInterfaceLabel = primary
             if trackedPrimaryInterface == primary, let prev = previousPrimarySample {
                 deltaRx = Self.counterDelta64(previous: prev.rx, current: current.rx, maxBytesPerInterval: maxIntervalBytes)
@@ -427,6 +498,8 @@ public final class NetPortsModule: ObservableObject, KKModule {
             }
             previousFallbackSamples = currentSamples
         }
+
+        lastSampleTime = nowUptime
 
         let rxSpeed = Double(deltaRx) / elapsed
         let txSpeed = Double(deltaTx) / elapsed
@@ -463,22 +536,26 @@ public final class NetPortsModule: ObservableObject, KKModule {
     ///    to resolve the underlying physical NIC (`en0`, `en7`, etc.) with zero virtual-interface double-counting!
     /// 3. Falls back to `State:/Network/Global/IPv6` or the first active `en*` interface from `getifaddrs`.
     public static func resolvePrimaryPhysicalInterface() -> String? {
-        if let globalIPv4 = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+        resolvePrimaryPhysicalInterface(using: nil)
+    }
+
+    private static func resolvePrimaryPhysicalInterface(using store: SCDynamicStore?) -> String? {
+        if let globalIPv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
            let primary = globalIPv4["PrimaryInterface"] as? String,
            !primary.isEmpty {
             if !isExcludedOrVirtualInterfaceName(primary) {
                 return primary
             }
-            if let physical = resolvePhysicalServiceInterfaceFromDynamicStore() {
+            if let physical = resolvePhysicalServiceInterfaceFromDynamicStore(using: store) {
                 return physical
             }
         }
 
-        if let physical = resolvePhysicalServiceInterfaceFromDynamicStore() {
+        if let physical = resolvePhysicalServiceInterfaceFromDynamicStore(using: store) {
             return physical
         }
 
-        if let globalIPv6 = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv6" as CFString) as? [String: Any],
+        if let globalIPv6 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv6" as CFString) as? [String: Any],
            let primary6 = globalIPv6["PrimaryInterface"] as? String,
            !primary6.isEmpty,
            !isExcludedOrVirtualInterfaceName(primary6) {
@@ -488,14 +565,14 @@ public final class NetPortsModule: ObservableObject, KKModule {
         return fallbackActivePhysicalInterfaceFromIfaddrs()
     }
 
-    private static func resolvePhysicalServiceInterfaceFromDynamicStore() -> String? {
-        guard let setup = SCDynamicStoreCopyValue(nil, "Setup:/Network/Global/IPv4" as CFString) as? [String: Any],
+    private static func resolvePhysicalServiceInterfaceFromDynamicStore(using store: SCDynamicStore?) -> String? {
+        guard let setup = SCDynamicStoreCopyValue(store, "Setup:/Network/Global/IPv4" as CFString) as? [String: Any],
               let order = setup["ServiceOrder"] as? [String] else {
             return nil
         }
         for serviceID in order {
             let key = "State:/Network/Service/\(serviceID)/IPv4" as CFString
-            guard let service = SCDynamicStoreCopyValue(nil, key) as? [String: Any],
+            guard let service = SCDynamicStoreCopyValue(store, key) as? [String: Any],
                   service["Router"] != nil,
                   let ifaceName = service["InterfaceName"] as? String,
                   !ifaceName.isEmpty,
@@ -550,8 +627,19 @@ public final class NetPortsModule: ObservableObject, KKModule {
         var size: size_t = 0
         guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
 
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, u_int(mib.count), &buffer, &size, nil, 0) == 0 else { return nil }
+        var allocSize = size + max(size / 4, 256)
+        var buffer = [UInt8](repeating: 0, count: allocSize)
+        var readSize = allocSize
+        if sysctl(&mib, u_int(mib.count), &buffer, &readSize, nil, 0) != 0 {
+            guard errno == ENOMEM else { return nil }
+            var retrySize: size_t = 0
+            guard sysctl(&mib, u_int(mib.count), nil, &retrySize, nil, 0) == 0, retrySize > 0 else { return nil }
+            allocSize = retrySize + max(retrySize / 4, 256)
+            buffer = [UInt8](repeating: 0, count: allocSize)
+            readSize = allocSize
+            guard sysctl(&mib, u_int(mib.count), &buffer, &readSize, nil, 0) == 0 else { return nil }
+        }
+        size = readSize
 
         var offset = 0
         while offset + MemoryLayout<if_msghdr>.size <= size {
@@ -587,7 +675,7 @@ public final class NetPortsModule: ObservableObject, KKModule {
 
     private static func readInterfaceCounters(for interfaceName: String) -> InterfaceSample64? {
         if let counters64 = readInterface64BitCounters(interfaceName: interfaceName) {
-            return InterfaceSample64(rx: counters64.rx, tx: counters64.tx)
+            return InterfaceSample64(rx: counters64.rx, tx: counters64.tx, is64Bit: true)
         }
         let map = readPhysicalInterfaceCounters()
         return map[interfaceName]
@@ -603,18 +691,6 @@ public final class NetPortsModule: ObservableObject, KKModule {
         guard current >= previous else { return 0 }
         let delta = current - previous
         return delta > maxBytesPerInterval ? 0 : delta
-    }
-
-    /// Safe 32-bit unsigned byte counter delta handling 4 GB wrap-around while rejecting bogus interface resets.
-    public static func counterDelta32(previous: UInt32, current: UInt32) -> UInt64 {
-        let delta: UInt64
-        if current >= previous {
-            delta = UInt64(current - previous)
-        } else {
-            delta = (UInt64(UInt32.max) - UInt64(previous)) + UInt64(current) + 1
-        }
-        // Reject impossible > 2 GB jump in a single 2s interval (interface reset)
-        return delta > (2 * 1024 * 1024 * 1024) ? 0 : delta
     }
 
     /// Returns true strictly for active physical network interfaces (`en*` / `pdp_ip*`),
@@ -776,7 +852,33 @@ public final class NetPortsModule: ObservableObject, KKModule {
 
     /// Concurrently drains both stdout & stderr pipes BEFORE `waitUntilExit()` (wrapped in `autoreleasepool`
     /// per `productdevbook/port-killer` `PortScanner.swift`) so `lsof` output >64KB can never deadlock or leak bridged Data.
+    /// Coalesces overlapping calls and enforces a 5-second timeout.
     public func fetchListeningPorts() async throws -> [ListeningPortInfo] {
+        let task: Task<[ListeningPortInfo], Error> = {
+            portsFetchLock.lock()
+            defer { portsFetchLock.unlock() }
+            if let existing = inFlightPortsTask {
+                return existing
+            }
+            let created = Task.detached(priority: .utility) { [weak self] () throws -> [ListeningPortInfo] in
+                defer {
+                    self?.clearInFlightPortsTask()
+                }
+                return try await Self.runLsofListeningPorts(timeoutSeconds: 5.0)
+            }
+            inFlightPortsTask = created
+            return created
+        }()
+        return try await task.value
+    }
+
+    private func clearInFlightPortsTask() {
+        portsFetchLock.withLock {
+            inFlightPortsTask = nil
+        }
+    }
+
+    private static func runLsofListeningPorts(timeoutSeconds: TimeInterval) async throws -> [ListeningPortInfo] {
         let output: String = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 autoreleasepool {
@@ -799,6 +901,24 @@ public final class NetPortsModule: ObservableObject, KKModule {
                         return
                     }
 
+                    let stateLock = NSLock()
+                    var didTimeout = false
+                    let timeoutWork = DispatchWorkItem {
+                        stateLock.lock()
+                        didTimeout = true
+                        stateLock.unlock()
+                        if proc.isRunning {
+                            proc.terminate()
+                            let pid = proc.processIdentifier
+                            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                                if proc.isRunning && pid > 0 {
+                                    _ = Darwin.kill(pid, SIGKILL)
+                                }
+                            }
+                        }
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutWork)
+
                     var outData = Data()
                     let drainGroup = DispatchGroup()
 
@@ -817,7 +937,17 @@ public final class NetPortsModule: ObservableObject, KKModule {
                     }
 
                     proc.waitUntilExit()
+                    timeoutWork.cancel()
                     drainGroup.wait()
+
+                    stateLock.lock()
+                    let timedOut = didTimeout
+                    stateLock.unlock()
+
+                    if timedOut {
+                        continuation.resume(throwing: KKError("扫描监听端口超时（\(Int(timeoutSeconds)) 秒）"))
+                        return
+                    }
 
                     let text = String(decoding: outData, as: UTF8.self)
                     continuation.resume(returning: text)
@@ -1216,6 +1346,16 @@ public final class NetPortsModule: ObservableObject, KKModule {
         }
         guard pid != ownPid else {
             throw KKError("拒绝终止 kkTools 自身进程 (PID \(pid))")
+        }
+
+        var currentPorts: [ListeningPortInfo] = await MainActor.run { self.listeningPorts }
+        if currentPorts.isEmpty {
+            let fetched = try await fetchListeningPorts()
+            await MainActor.run { self.listeningPorts = fetched }
+            currentPorts = fetched
+        }
+        guard currentPorts.contains(where: { $0.pid == pid }) else {
+            throw KKError("拒绝终止非监听端口进程 (PID \(pid))")
         }
 
         if Darwin.kill(pid, SIGTERM) != 0 {

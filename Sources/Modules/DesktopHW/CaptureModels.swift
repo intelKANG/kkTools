@@ -450,6 +450,8 @@ public enum CaptureRenderer {
         return CGColor(red: r, green: g, blue: b, alpha: alpha)
     }
 
+    internal nonisolated static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
     public nonisolated static func nsColor(fromHex hex: String, alpha: CGFloat = 1.0) -> NSColor {
         NSColor(cgColor: cgColor(fromHex: hex, alpha: alpha)) ?? NSColor.systemRed.withAlphaComponent(alpha)
     }
@@ -508,8 +510,7 @@ public enum CaptureRenderer {
             filter.setValue(clamped, forKey: kCIInputImageKey)
             filter.setValue(CGFloat(max(6, blockPx)), forKey: kCIInputScaleKey)
             guard let out = filter.outputImage?.cropped(to: ciInput.extent) else { return nil }
-            let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
-            if let rendered = ciCtx.createCGImage(out, from: ciInput.extent) {
+            if let rendered = Self.sharedCIContext.createCGImage(out, from: ciInput.extent) {
                 pixellatedCache[blockPx] = rendered
                 return rendered
             }
@@ -526,8 +527,7 @@ public enum CaptureRenderer {
             filter.setValue(clamped, forKey: kCIInputImageKey)
             filter.setValue(radiusPx, forKey: kCIInputRadiusKey)
             guard let out = filter.outputImage?.cropped(to: ciInput.extent) else { return nil }
-            let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
-            if let rendered = ciCtx.createCGImage(out, from: ciInput.extent) {
+            if let rendered = Self.sharedCIContext.createCGImage(out, from: ciInput.extent) {
                 frostedCache[key] = rendered
                 return rendered
             }

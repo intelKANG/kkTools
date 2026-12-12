@@ -34,6 +34,11 @@ public final class HUDToast {
 
     private var panel: NSPanel?
     private var dismissWorkItem: DispatchWorkItem?
+    private var presentationGeneration: UInt64 = 0
+
+    public var isVisible: Bool {
+        panel?.isVisible ?? false
+    }
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -75,6 +80,8 @@ public final class HUDToast {
     ) {
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
+        presentationGeneration &+= 1
+        let activeGeneration = presentationGeneration
 
         let contentView = HUDToastContentView(
             message: message,
@@ -133,7 +140,8 @@ public final class HUDToast {
         }
 
         let workItem = DispatchWorkItem { [weak self] in
-            self?.dismiss()
+            guard let self, self.presentationGeneration == activeGeneration else { return }
+            self.dismiss()
         }
         dismissWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
@@ -143,13 +151,16 @@ public final class HUDToast {
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
         guard let currentPanel = panel else { return }
+        let dismissGeneration = presentationGeneration
 
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.18
             currentPanel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
-                guard let self, self.panel === currentPanel else { return }
+                guard let self,
+                      self.presentationGeneration == dismissGeneration,
+                      self.panel === currentPanel else { return }
                 currentPanel.orderOut(nil)
                 self.panel = nil
                 DispatchQueue.main.async {

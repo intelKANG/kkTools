@@ -27,7 +27,8 @@ public final class HotkeyManager: ObservableObject {
     private var clearedActionIds: Set<String> = []
     private var idToActionId: [UInt32: String] = [:]
     private var nextCarbonID: UInt32 = 1
-    private var eventHandlerRef: EventHandlerRef?
+    private nonisolated(unsafe) var activeHotKeyRefs: [UInt32: EventHotKeyRef] = [:]
+    private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
     private let signature: OSType = 0x4B4B544C // 'KKTL'
 
     /// Undocumented Carbon `Fn` bit (`1 << 17 = 0x20000`) synthesized by macOS on function/arrow/nav keys in `CopySymbolicHotKeys`.
@@ -39,6 +40,10 @@ public final class HotkeyManager: ObservableObject {
     }
 
     deinit {
+        for ref in activeHotKeyRefs.values {
+            UnregisterEventHotKey(ref)
+        }
+        activeHotKeyRefs.removeAll()
         if let ref = eventHandlerRef {
             RemoveEventHandler(ref)
         }
@@ -66,6 +71,9 @@ public final class HotkeyManager: ObservableObject {
             )
             guard status == noErr else { return status }
             let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
+            guard hotKeyID.signature == manager.signature else {
+                return OSStatus(eventNotHandledErr)
+            }
             let id = hotKeyID.id
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
@@ -110,6 +118,7 @@ public final class HotkeyManager: ObservableObject {
                 guard var entry = entries[actionId] else { continue }
                 if let ref = entry.hotKeyRef {
                     UnregisterEventHotKey(ref)
+                    activeHotKeyRefs.removeValue(forKey: entry.carbonID)
                     entry.hotKeyRef = nil
                     entries[actionId] = entry
                 }
@@ -120,11 +129,13 @@ public final class HotkeyManager: ObservableObject {
                 if entry.hotKeyRef == nil,
                    let b = entry.binding,
                    b.keyCode != UInt32.max {
-                    entry.hotKeyRef = registerCarbonHotKey(
+                    let ref = registerCarbonHotKey(
                         binding: b,
                         carbonID: entry.carbonID,
                         actionId: actionId
                     )
+                    entry.hotKeyRef = ref
+                    if let ref { activeHotKeyRefs[entry.carbonID] = ref }
                     entries[actionId] = entry
                 }
             }
@@ -172,7 +183,9 @@ public final class HotkeyManager: ObservableObject {
                         UnregisterEventHotKey(tempRef)
                     }
                 } else {
-                    entry.hotKeyRef = registerCarbonHotKey(binding: b, carbonID: carbonID, actionId: action.id)
+                    let ref = registerCarbonHotKey(binding: b, carbonID: carbonID, actionId: action.id)
+                    entry.hotKeyRef = ref
+                    if let ref { activeHotKeyRefs[carbonID] = ref }
                 }
                 updateSystemConflictWarning(for: b, actionId: action.id, preloadedSystemSet: activeSystemHotKeys)
             } else {
@@ -191,6 +204,7 @@ public final class HotkeyManager: ObservableObject {
             if let ref = entry.hotKeyRef {
                 UnregisterEventHotKey(ref)
             }
+            activeHotKeyRefs.removeValue(forKey: entry.carbonID)
             idToActionId.removeValue(forKey: entry.carbonID)
             entries.removeValue(forKey: entry.action.id)
             clearedActionIds.remove(entry.action.id)
@@ -206,6 +220,7 @@ public final class HotkeyManager: ObservableObject {
                 UnregisterEventHotKey(ref)
             }
         }
+        activeHotKeyRefs.removeAll()
         entries.removeAll()
         idToActionId.removeAll()
         clearedActionIds.removeAll()
@@ -236,6 +251,7 @@ public final class HotkeyManager: ObservableObject {
         guard var entry = entries[actionId] else { return }
         if let oldRef = entry.hotKeyRef {
             UnregisterEventHotKey(oldRef)
+            activeHotKeyRefs.removeValue(forKey: entry.carbonID)
             entry.hotKeyRef = nil
         }
         if let b = normalizedBinding {
@@ -245,7 +261,9 @@ public final class HotkeyManager: ObservableObject {
                     UnregisterEventHotKey(tempRef)
                 }
             } else {
-                entry.hotKeyRef = registerCarbonHotKey(binding: b, carbonID: entry.carbonID, actionId: actionId)
+                let ref = registerCarbonHotKey(binding: b, carbonID: entry.carbonID, actionId: actionId)
+                entry.hotKeyRef = ref
+                if let ref { activeHotKeyRefs[entry.carbonID] = ref }
             }
             updateSystemConflictWarning(for: b, actionId: actionId, preloadedSystemSet: nil)
         } else {
@@ -266,6 +284,7 @@ public final class HotkeyManager: ObservableObject {
         guard var entry = entries[actionId] else { return }
         if let oldRef = entry.hotKeyRef {
             UnregisterEventHotKey(oldRef)
+            activeHotKeyRefs.removeValue(forKey: entry.carbonID)
             entry.hotKeyRef = nil
         }
         if let kc = entry.action.defaultKeyCode, let mods = entry.action.defaultModifiers {
@@ -276,7 +295,9 @@ public final class HotkeyManager: ObservableObject {
                     UnregisterEventHotKey(tempRef)
                 }
             } else {
-                entry.hotKeyRef = registerCarbonHotKey(binding: def, carbonID: entry.carbonID, actionId: actionId)
+                let ref = registerCarbonHotKey(binding: def, carbonID: entry.carbonID, actionId: actionId)
+                entry.hotKeyRef = ref
+                if let ref { activeHotKeyRefs[entry.carbonID] = ref }
             }
             updateSystemConflictWarning(for: def, actionId: actionId, preloadedSystemSet: nil)
         } else {
@@ -612,7 +633,7 @@ public final class HotkeyManager: ObservableObject {
     /// (absorbed from `sindresorhus/KeyboardShortcuts` `Shortcut.keyToCharacter()`).
     /// - Important: `TISGetInputSourceProperty` is main-thread-affine (`@MainActor`).
     public static func translateKeyViaUCKeyLayout(_ keyCode: UInt32) -> String? {
-        guard keyCode != UInt32.max,
+        guard keyCode <= UInt32(UInt16.max),
               !isSpecialNonLayoutKey(keyCode),
               let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let layoutDataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {

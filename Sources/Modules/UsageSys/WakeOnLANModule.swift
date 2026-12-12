@@ -168,10 +168,9 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
     private let db: Database
     private var reachabilityTask: Task<Void, Never>?
     private let pollingLock = NSLock()
-    private var wakePollingTasks: [Int64: Task<Void, Never>] = [:]
+    private var wakePollingTasks: [Int64: (token: UUID, task: Task<Void, Never>)] = [:]
     private let permissionProbeLock = NSLock()
     private var activePermissionBrowser: NWBrowser?
-    private var activePermissionConnection: NWConnection?
 
     /// Common Windows / LAN TCP ports probed in parallel alongside ICMP ping so hosts with
     /// Windows Defender ICMP blocking still report online via TCP SYN/ACK or TCP RST (`ECONNREFUSED`).
@@ -179,7 +178,7 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
     public static let tcpProbePorts: [Int] = [3389, 445, 135, 5985, 22, 80]
 
     private static let excludedInterfacePrefixes: [String] = [
-        "lo", "utun", "awdl", "llw", "bridge", "gif", "stf", "ipsec", "ppp", "anpi", "vmnet", "vmenet"
+        "lo", "utun", "awdl", "llw", "bridge", "gif", "stf", "ipsec", "ppp", "tun", "tap", "wg", "anpi", "vmnet", "vmenet"
     ]
 
     public init(database: Database = .shared) {
@@ -188,7 +187,13 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
     }
 
     deinit {
-        stop()
+        reachabilityTask?.cancel()
+        reachabilityTask = nil
+        cancelAllWakePollingTasks()
+        permissionProbeLock.withLock {
+            activePermissionBrowser?.cancel()
+            activePermissionBrowser = nil
+        }
     }
 
     // MARK: - KKModule Lifecycle
@@ -207,8 +212,6 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
         permissionProbeLock.withLock {
             activePermissionBrowser?.cancel()
             activePermissionBrowser = nil
-            activePermissionConnection?.cancel()
-            activePermissionConnection = nil
         }
         publishOnMain {
             self.isRunning = false
@@ -251,14 +254,14 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
 
     private func cancelWakePollingTask(for deviceId: Int64) {
         let existing: Task<Void, Never>? = pollingLock.withLock {
-            wakePollingTasks.removeValue(forKey: deviceId)
+            wakePollingTasks.removeValue(forKey: deviceId)?.task
         }
         existing?.cancel()
     }
 
     private func cancelAllWakePollingTasks() {
         let all: [Task<Void, Never>] = pollingLock.withLock {
-            let values = Array(wakePollingTasks.values)
+            let values = wakePollingTasks.values.map(\.task)
             wakePollingTasks.removeAll()
             return values
         }
@@ -273,15 +276,17 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
         }
     }
 
-    private func storeWakePollingTask(_ task: Task<Void, Never>, for deviceId: Int64) {
+    private func storeWakePollingTask(_ task: Task<Void, Never>, token: UUID, for deviceId: Int64) {
         pollingLock.withLock {
-            wakePollingTasks[deviceId] = task
+            wakePollingTasks[deviceId] = (token: token, task: task)
         }
     }
 
-    private func clearWakePollingTaskEntry(for deviceId: Int64) {
+    private func clearWakePollingTaskEntry(for deviceId: Int64, token: UUID) {
         pollingLock.withLock {
-            _ = wakePollingTasks.removeValue(forKey: deviceId)
+            if wakePollingTasks[deviceId]?.token == token {
+                _ = wakePollingTasks.removeValue(forKey: deviceId)
+            }
         }
     }
 
@@ -446,11 +451,18 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             trimmed = String(trimmed.dropFirst(2))
         }
 
-        // Handle 6-octet delimited formats (colon, dash, or whitespace — including macOS `arp -a` 1-nibble octets like `0:1a:2b:3c:4:5f`)
+        // Reject mixed separators (e.g. `AA:BB-CC:DD-EE:FF` or `AA:BB.CC.DD.EE.FF`)
         let hasColon = trimmed.contains(":")
         let hasDash = trimmed.contains("-")
+        let hasDot = trimmed.contains(".")
         let hasSpace = trimmed.contains(where: { $0.isWhitespace })
-        if (hasColon && !hasDash) || (hasDash && !hasColon) || (!hasColon && !hasDash && hasSpace) {
+        let separatorKindCount = [hasColon, hasDash, hasDot, hasSpace].filter { $0 }.count
+        guard separatorKindCount <= 1 else {
+            throw KKError("MAC 地址格式无效：不能混用不同分隔符")
+        }
+
+        // Handle 6-octet delimited formats (colon, dash, or whitespace — including macOS `arp -a` 1-nibble octets like `0:1a:2b:3c:4:5f`)
+        if hasColon || hasDash || hasSpace {
             let parts: [Substring]
             if hasColon {
                 parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
@@ -477,13 +489,17 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             return bytes
         }
 
-        // Handle bare 12-hex (`AABBCCDDEEFF`) and Cisco dot-grouped (`AABB.CCDD.EEFF`) formats
-        let cleaned = trimmed
-            .replacingOccurrences(of: ":", with: "")
-            .replacingOccurrences(of: "-", with: "")
-            .replacingOccurrences(of: ".", with: "")
-            .replacingOccurrences(of: " ", with: "")
-            .uppercased()
+        // Handle Cisco dot-grouped (`AABB.CCDD.EEFF`) and bare 12-hex (`AABBCCDDEEFF`) formats
+        let cleaned: String
+        if hasDot {
+            let groups = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+            guard groups.count == 3, groups.allSatisfy({ $0.count == 4 }) else {
+                throw KKError("MAC 地址格式无效：Cisco 点分格式应为 AABB.CCDD.EEFF")
+            }
+            cleaned = groups.joined().uppercased()
+        } else {
+            cleaned = trimmed.uppercased()
+        }
 
         guard cleaned.count == 12 else {
             throw KKError("MAC 地址格式无效：应为 6 组十六进制字节（如 AA:BB:CC:DD:EE:FF 或 AABBCCDDEEFF）")
@@ -947,9 +963,7 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
 
         permissionProbeLock.withLock {
             activePermissionBrowser?.cancel()
-            activePermissionConnection?.cancel()
             activePermissionBrowser = browser
-            activePermissionConnection = nil
         }
 
         browser.stateUpdateHandler = { [weak self] state in
@@ -1247,6 +1261,7 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
         loadDevices()
         publishOnMain {
             self.reachability.removeValue(forKey: id)
+            self.wakeElapsedSeconds.removeValue(forKey: id)
         }
     }
 
@@ -1289,15 +1304,6 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             }
             throw error
         }
-    }
-
-    @discardableResult
-    public func wake(identifier: String) throws -> WolDevice {
-        guard let matched = findDevice(identifier: identifier) else {
-            throw KKError("未找到匹配的设备：\(identifier)")
-        }
-        try wake(device: matched)
-        return matched
     }
 
     @discardableResult
@@ -1374,7 +1380,6 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             // Filter loopback (127.0.0.0/8), link-local/multicast/broadcast (first octet >= 224)
             let hostOrder = UInt32(bigEndian: ipAddr.s_addr)
             let firstOctet = (hostOrder >> 24) & 0xFF
-            let lastOctet = hostOrder & 0xFF
             if firstOctet == 0 || firstOctet == 127 || firstOctet >= 224 || ipStr == "255.255.255.255" {
                 continue
             }
@@ -1412,9 +1417,6 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             // Skip interface's own directed broadcast address (e.g. 192.168.1.255)
             let matchedIface = ifaceByName[ifaceName] ?? matchingLANInterface(forIP: ipStr, in: interfaces)
             if let matchedIface, matchedIface.broadcastAddress == ipStr {
-                continue
-            }
-            if lastOctet == 255 {
                 continue
             }
 
@@ -1569,8 +1571,12 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
         }
 
         let startTime = Date()
+        let taskToken = UUID()
         let task = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
+            defer {
+                self.clearWakePollingTaskEntry(for: device.id, token: taskToken)
+            }
             let maxAttempts = 40 // 40 * 1.5s = 60s
             var becameOnline = false
 
@@ -1611,8 +1617,6 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
                 }
             }
 
-            self.clearWakePollingTaskEntry(for: device.id)
-
             if !becameOnline && !Task.isCancelled {
                 self.publishOnMain {
                     self.wakeElapsedSeconds.removeValue(forKey: device.id)
@@ -1625,7 +1629,7 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
             }
         }
 
-        storeWakePollingTask(task, for: device.id)
+        storeWakePollingTask(task, token: taskToken, for: device.id)
     }
 
     public func checkReachability(for device: WolDevice) async -> WolReachabilityStatus {
@@ -1655,55 +1659,109 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
         }
     }
 
+    private final class ProbeCancellationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var process: Process?
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func attach(process: Process) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled {
+                return false
+            }
+            self.process = process
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let proc = process
+            process = nil
+            lock.unlock()
+            if let proc, proc.isRunning {
+                proc.terminate()
+            }
+        }
+    }
+
     private static func probeICMPPing(host: String) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/sbin/ping")
-                proc.arguments = ["-c", "1", "-W", "400", "-t", "1", "--", host]
+        let cancelBox = ProbeCancellationBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    if cancelBox.isCancelled {
+                        continuation.resume(returning: false)
+                        return
+                    }
 
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardInput = FileHandle.nullDevice
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/sbin/ping")
+                    proc.arguments = ["-c", "1", "-W", "400", "-t", "1", "--", host]
 
-                do {
-                    try proc.run()
-                } catch {
-                    try? outPipe.fileHandleForReading.close()
-                    try? errPipe.fileHandleForReading.close()
-                    continuation.resume(returning: false)
-                    return
-                }
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    proc.standardInput = FileHandle.nullDevice
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
 
-                // Hard upper bound (~720ms) so ping never drags total reachability over 800ms.
-                let killer = DispatchWorkItem {
-                    if proc.isRunning {
+                    guard cancelBox.attach(process: proc) else {
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        continuation.resume(returning: false)
+                        return
+                    }
+
+                    do {
+                        try proc.run()
+                    } catch {
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        continuation.resume(returning: false)
+                        return
+                    }
+
+                    if cancelBox.isCancelled && proc.isRunning {
                         proc.terminate()
                     }
-                }
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(720), execute: killer)
 
-                let drainGroup = DispatchGroup()
-                drainGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    _ = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    try? outPipe.fileHandleForReading.close()
-                    drainGroup.leave()
-                }
-                drainGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    _ = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    try? errPipe.fileHandleForReading.close()
-                    drainGroup.leave()
-                }
+                    // Hard upper bound (~720ms) so ping never drags total reachability over 800ms.
+                    let killer = DispatchWorkItem {
+                        if proc.isRunning {
+                            proc.terminate()
+                        }
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(720), execute: killer)
 
-                proc.waitUntilExit()
-                killer.cancel()
-                drainGroup.wait()
-                continuation.resume(returning: proc.terminationStatus == 0)
+                    let drainGroup = DispatchGroup()
+                    drainGroup.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        try? outPipe.fileHandleForReading.close()
+                        drainGroup.leave()
+                    }
+                    drainGroup.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        try? errPipe.fileHandleForReading.close()
+                        drainGroup.leave()
+                    }
+
+                    proc.waitUntilExit()
+                    killer.cancel()
+                    drainGroup.wait()
+                    continuation.resume(returning: !cancelBox.isCancelled && proc.terminationStatus == 0)
+                }
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
     }
 
@@ -1726,126 +1784,147 @@ public final class WakeOnLANModule: ObservableObject, KKModule {
     /// Performs a fast simultaneous non-blocking TCP `connect()` + `poll()` probe across `ports`.
     /// Any port returning `0` (connected) or `ECONNREFUSED` (TCP RST) immediately proves the host is awake.
     private static func probeTCPPorts(host: String, ports: [Int], timeoutMs: Int) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                guard let ipv4 = resolveIPv4Address(host: host) else {
-                    continuation.resume(returning: false)
-                    return
-                }
-
-                let resolvedIPString = ipv4String(from: ipv4) ?? host
-                let boundIfaceIndex = matchingLANInterface(forIP: resolvedIPString)?.interfaceIndex
-
-                var pollFDs: [pollfd] = []
-                pollFDs.reserveCapacity(ports.count)
-                var openFDs: [Int32] = []
-                openFDs.reserveCapacity(ports.count)
-
-                defer {
-                    for fd in openFDs where fd >= 0 {
-                        Darwin.close(fd)
+        let cancelBox = ProbeCancellationBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    if cancelBox.isCancelled {
+                        continuation.resume(returning: false)
+                        return
                     }
-                }
-
-                for port in ports {
-                    let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-                    guard fd >= 0 else { continue }
-
-                    let flags = Darwin.fcntl(fd, F_GETFL, 0)
-                    guard flags >= 0, Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
-                        Darwin.close(fd)
-                        continue
+                    guard let ipv4 = resolveIPv4Address(host: host) else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if cancelBox.isCancelled {
+                        continuation.resume(returning: false)
+                        return
                     }
 
-                    if var ifIdx = boundIfaceIndex, ifIdx > 0 {
-                        _ = Darwin.setsockopt(
-                            fd,
-                            IPPROTO_IP,
-                            IP_BOUND_IF,
-                            &ifIdx,
-                            socklen_t(MemoryLayout<UInt32>.size)
-                        )
-                    }
+                    let resolvedIPString = ipv4String(from: ipv4) ?? host
+                    let boundIfaceIndex = matchingLANInterface(forIP: resolvedIPString)?.interfaceIndex
 
-                    var addr = sockaddr_in()
-                    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-                    addr.sin_family = sa_family_t(AF_INET)
-                    addr.sin_port = UInt16(port).bigEndian
-                    addr.sin_addr = ipv4
+                    var pollFDs: [pollfd] = []
+                    pollFDs.reserveCapacity(ports.count)
+                    var openFDs: [Int32] = []
+                    openFDs.reserveCapacity(ports.count)
 
-                    let connRes: Int32 = withUnsafePointer(to: &addr) { ptr in
-                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                            Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    defer {
+                        for fd in openFDs where fd >= 0 {
+                            Darwin.close(fd)
                         }
                     }
 
-                    if connRes == 0 {
-                        Darwin.close(fd)
-                        continuation.resume(returning: true)
-                        return
-                    }
+                    for port in ports {
+                        if cancelBox.isCancelled {
+                            continuation.resume(returning: false)
+                            return
+                        }
+                        let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+                        guard fd >= 0 else { continue }
 
-                    let err = errno
-                    if interpretTCPProbeErrno(err) {
-                        Darwin.close(fd)
-                        continuation.resume(returning: true)
-                        return
-                    }
-
-                    if err == EINPROGRESS {
-                        openFDs.append(fd)
-                        pollFDs.append(pollfd(fd: fd, events: Int16(POLLOUT), revents: 0))
-                    } else {
-                        Darwin.close(fd)
-                    }
-                }
-
-                guard !pollFDs.isEmpty else {
-                    continuation.resume(returning: false)
-                    return
-                }
-
-                let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(50, timeoutMs)) * 1_000_000
-                var activeCount = pollFDs.count
-
-                while activeCount > 0 {
-                    let now = DispatchTime.now().uptimeNanoseconds
-                    if now >= deadline { break }
-                    let remainingMs = Int32(max(1, (deadline - now) / 1_000_000))
-
-                    let ready = pollFDs.withUnsafeMutableBufferPointer { buf -> Int32 in
-                        guard let base = buf.baseAddress else { return -1 }
-                        return Darwin.poll(base, nfds_t(buf.count), remainingMs)
-                    }
-
-                    if ready <= 0 {
-                        if ready < 0 && errno == EINTR {
+                        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+                        guard flags >= 0, Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                            Darwin.close(fd)
                             continue
                         }
-                        break
-                    }
 
-                    for i in 0..<pollFDs.count {
-                        let fd = pollFDs[i].fd
-                        let revents = pollFDs[i].revents
-                        if fd < 0 || revents == 0 { continue }
+                        if var ifIdx = boundIfaceIndex, ifIdx > 0 {
+                            _ = Darwin.setsockopt(
+                                fd,
+                                IPPROTO_IP,
+                                IP_BOUND_IF,
+                                &ifIdx,
+                                socklen_t(MemoryLayout<UInt32>.size)
+                            )
+                        }
 
-                        var soErr: Int32 = 0
-                        var errLen = socklen_t(MemoryLayout<Int32>.size)
-                        let gsRes = Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &errLen)
-                        if gsRes == 0 && interpretTCPProbeErrno(soErr) {
+                        var addr = sockaddr_in()
+                        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                        addr.sin_family = sa_family_t(AF_INET)
+                        addr.sin_port = UInt16(port).bigEndian
+                        addr.sin_addr = ipv4
+
+                        let connRes: Int32 = withUnsafePointer(to: &addr) { ptr in
+                            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            }
+                        }
+
+                        if connRes == 0 {
+                            Darwin.close(fd)
                             continuation.resume(returning: true)
                             return
                         }
 
-                        // Socket failed (e.g. EHOSTUNREACH/ETIMEDOUT): stop polling this fd.
-                        pollFDs[i].fd = -1
-                        activeCount -= 1
-                    }
-                }
+                        let err = errno
+                        if interpretTCPProbeErrno(err) {
+                            Darwin.close(fd)
+                            continuation.resume(returning: true)
+                            return
+                        }
 
-                continuation.resume(returning: false)
+                        if err == EINPROGRESS {
+                            openFDs.append(fd)
+                            pollFDs.append(pollfd(fd: fd, events: Int16(POLLOUT), revents: 0))
+                        } else {
+                            Darwin.close(fd)
+                        }
+                    }
+
+                    guard !pollFDs.isEmpty else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+
+                    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(50, timeoutMs)) * 1_000_000
+                    var activeCount = pollFDs.count
+
+                    while activeCount > 0 && !cancelBox.isCancelled {
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        if now >= deadline { break }
+                        let remainingMs = Int32(max(1, (deadline - now) / 1_000_000))
+                        let sliceMs = min(remainingMs, 50)
+
+                        let ready = pollFDs.withUnsafeMutableBufferPointer { buf -> Int32 in
+                            guard let base = buf.baseAddress else { return -1 }
+                            return Darwin.poll(base, nfds_t(buf.count), sliceMs)
+                        }
+
+                        if ready == 0 {
+                            continue
+                        }
+                        if ready < 0 {
+                            if errno == EINTR {
+                                continue
+                            }
+                            break
+                        }
+
+                        for i in 0..<pollFDs.count {
+                            let fd = pollFDs[i].fd
+                            let revents = pollFDs[i].revents
+                            if fd < 0 || revents == 0 { continue }
+
+                            var soErr: Int32 = 0
+                            var errLen = socklen_t(MemoryLayout<Int32>.size)
+                            let gsRes = Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &errLen)
+                            if gsRes == 0 && interpretTCPProbeErrno(soErr) {
+                                continuation.resume(returning: true)
+                                return
+                            }
+
+                            // Socket failed (e.g. EHOSTUNREACH/ETIMEDOUT): stop polling this fd.
+                            pollFDs[i].fd = -1
+                            activeCount -= 1
+                        }
+                    }
+
+                    continuation.resume(returning: false)
+                }
             }
+        } onCancel: {
+            cancelBox.cancel()
         }
     }
 

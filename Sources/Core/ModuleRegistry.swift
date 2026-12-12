@@ -141,7 +141,7 @@ public final class ModuleRegistry: ObservableObject {
             if !mcpServer.isRunning || mcpServer.port != settings.mcpPort {
                 mcpServer.start(port: settings.mcpPort)
             }
-        } else if mcpServer.isRunning {
+        } else {
             mcpServer.stop()
         }
     }
@@ -157,7 +157,10 @@ public final class ModuleRegistry: ObservableObject {
             if target.id == KKModuleID.thermal && !ThermalFanModule.deviceSupportsFanControl {
                 return false
             }
-            if !target.isRunning && settings.enabledModules.contains(target.id) {
+            guard settings.enabledModules.contains(target.id) else {
+                return false
+            }
+            if !target.isRunning {
                 startModuleInternal(target)
             }
             if target.handleURL(url) {

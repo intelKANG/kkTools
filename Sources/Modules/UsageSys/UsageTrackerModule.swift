@@ -210,8 +210,9 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
     private var promptedAutomationBundles: Set<String> = []
     private var arcQueryInFlight: Bool = false
 
-    // Main-thread-only compiled AppleScript for Arc (OSA is main-thread-affine)
-    private var mainThreadArcScript: NSAppleScript?
+    // Dedicated serial background queue for Arc AppleScript execution (never blocks main thread or pollQueue)
+    private let arcScriptQueue = DispatchQueue(label: "com.kang.kktool.usagetracker.arcscript", qos: .utility)
+    private var arcScript: NSAppleScript?
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -290,7 +291,14 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
     }
 
     deinit {
-        stop()
+        pollTimer?.cancel()
+        pollTimer = nil
+        unregisterSystemObservers()
+        if openSession != nil || state != .idle {
+            let now = Date().timeIntervalSince1970
+            let idleSec = Self.systemIdleSeconds()
+            finalizeInactiveTransitionLocked(now: now, idleSeconds: idleSec, publishUI: false)
+        }
     }
 
     // MARK: - KKModule Lifecycle
@@ -471,10 +479,17 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
     // MARK: - Pure Testable Helpers
 
     /// Compute the logical day key (`YYYY-MM-DD`) applying `boundaryHour` (e.g., 04:00 -> 02:30 belongs to previous day).
+    /// Uses Calendar hour comparison + day arithmetic so DST transitions never shift the boundary by an hour.
     public static func dayKey(for date: Date, boundaryHour: Int, calendar: Calendar = .current) -> String {
         let clampedBoundary = min(max(0, boundaryHour), 23)
-        let shifted = date.addingTimeInterval(-TimeInterval(clampedBoundary * 3600))
-        let comps = calendar.dateComponents([.year, .month, .day], from: shifted)
+        let hour = calendar.component(.hour, from: date)
+        let logicalDate: Date
+        if hour < clampedBoundary, let prev = calendar.date(byAdding: .day, value: -1, to: date) {
+            logicalDate = prev
+        } else {
+            logicalDate = date
+        }
+        let comps = calendar.dateComponents([.year, .month, .day], from: logicalDate)
         let y = comps.year ?? 1970
         let m = comps.month ?? 1
         let d = comps.day ?? 1
@@ -795,80 +810,88 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         idleSeconds: TimeInterval,
         threshold: TimeInterval
     ) {
-        if let open = openSession, open.mode == "active" {
-            let newEnd = Self.backtrackedEndTimestamp(
-                sessionStart: open.startTs,
-                currentEnd: open.endTs,
-                idleDetectedAt: idleDetectedAt,
-                idleSeconds: idleSeconds,
-                threshold: threshold
-            )
-            if newEnd <= open.startTs + 0.05 {
-                if let rid = open.rowId {
-                    _ = try? db.execute("DELETE FROM usage_sessions WHERE id = ?;", params: [rid])
-                }
-            } else if let rid = open.rowId {
-                _ = try? db.execute("UPDATE usage_sessions SET end_ts = ? WHERE id = ?;", params: [newEnd, rid])
-            } else {
-                _ = try? db.execute(
-                    """
-                    INSERT INTO usage_sessions (start_ts, end_ts, day_key, app_bundle_id, app_name, window_title, domain, category, mode)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    params: [open.startTs, newEnd, open.dayKey, open.bundleId, open.appName, open.windowTitle, open.domain, open.category, open.mode]
+        _ = try? db.inTransaction {
+            if let open = openSession, open.mode == "active" {
+                let newEnd = Self.backtrackedEndTimestamp(
+                    sessionStart: open.startTs,
+                    currentEnd: open.endTs,
+                    idleDetectedAt: idleDetectedAt,
+                    idleSeconds: idleSeconds,
+                    threshold: threshold
                 )
-            }
-        }
-
-        // Also clamp/remove any trailing active sessions created after cutoffTs (e.g. a notification window popped up while AFK)
-        _ = try? db.execute(
-            "DELETE FROM usage_sessions WHERE mode = 'active' AND start_ts >= ?;",
-            params: [cutoffTs]
-        )
-        _ = try? db.execute(
-            "UPDATE usage_sessions SET end_ts = ? WHERE mode = 'active' AND start_ts < ? AND end_ts > ?;",
-            params: [cutoffTs, cutoffTs, cutoffTs]
-        )
-        _ = try? db.execute("DELETE FROM usage_sessions WHERE end_ts <= start_ts;")
-    }
-
-    /// Subtract AFK tail (`now - idleSeconds`) and flush/clean `openSession` + trailing active rows before
-    /// entering sleep, display sleep, screen lock, session resign, or module stop.
-    private func finalizeInactiveTransitionLocked(now: TimeInterval, idleSeconds: TimeInterval) {
-        let clampedIdle = max(0, idleSeconds)
-        let effectiveNow = now - clampedIdle
-
-        if state == .active {
-            if let open = openSession {
-                openSession = nil
-                let maxAllowedEnd = open.endTs + Self.maxPollGapSeconds
-                let boundedTarget = min(effectiveNow, maxAllowedEnd)
-                let finalEnd = max(open.startTs, boundedTarget)
-                if finalEnd <= open.startTs + 0.05 {
+                if newEnd <= open.startTs + 0.05 {
                     if let rid = open.rowId {
-                        _ = try? db.execute("DELETE FROM usage_sessions WHERE id = ?;", params: [rid])
+                        try db.execute("DELETE FROM usage_sessions WHERE id = ?;", params: [rid])
                     }
                 } else if let rid = open.rowId {
-                    _ = try? db.execute("UPDATE usage_sessions SET end_ts = ? WHERE id = ?;", params: [finalEnd, rid])
+                    try db.execute("UPDATE usage_sessions SET end_ts = ? WHERE id = ?;", params: [newEnd, rid])
                 } else {
-                    _ = try? db.execute(
+                    try db.execute(
                         """
                         INSERT INTO usage_sessions (start_ts, end_ts, day_key, app_bundle_id, app_name, window_title, domain, category, mode)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        params: [open.startTs, finalEnd, open.dayKey, open.bundleId, open.appName, open.windowTitle, open.domain, open.category, open.mode]
+                        params: [open.startTs, newEnd, open.dayKey, open.bundleId, open.appName, open.windowTitle, open.domain, open.category, open.mode]
                     )
                 }
             }
-            _ = try? db.execute(
+
+            // Also clamp/remove any trailing active sessions created after cutoffTs (e.g. a notification window popped up while AFK)
+            try db.execute(
                 "DELETE FROM usage_sessions WHERE mode = 'active' AND start_ts >= ?;",
-                params: [effectiveNow]
+                params: [cutoffTs]
             )
-            _ = try? db.execute(
+            try db.execute(
                 "UPDATE usage_sessions SET end_ts = ? WHERE mode = 'active' AND start_ts < ? AND end_ts > ?;",
-                params: [effectiveNow, effectiveNow, effectiveNow]
+                params: [cutoffTs, cutoffTs, cutoffTs]
             )
-            _ = try? db.execute("DELETE FROM usage_sessions WHERE end_ts <= start_ts;")
+            try db.execute("DELETE FROM usage_sessions WHERE end_ts <= start_ts;")
+        }
+    }
+
+    /// Subtract AFK tail (`now - idleSeconds`) and flush/clean `openSession` + trailing active rows before
+    /// entering sleep, display sleep, screen lock, session resign, or module stop.
+    private func finalizeInactiveTransitionLocked(now: TimeInterval, idleSeconds: TimeInterval, publishUI: Bool = true) {
+        // Avoid redundant SQLite writes/queries and @Published churn when already idle (e.g. asleep/locked ticks)
+        guard state != .idle || openSession != nil else { return }
+
+        let clampedIdle = max(0, idleSeconds)
+        let effectiveNow = now - clampedIdle
+
+        if state == .active {
+            let capturedOpen = openSession
+            openSession = nil
+            _ = try? db.inTransaction {
+                if let open = capturedOpen {
+                    let maxAllowedEnd = open.endTs + Self.maxPollGapSeconds
+                    let boundedTarget = min(effectiveNow, maxAllowedEnd)
+                    let finalEnd = max(open.startTs, boundedTarget)
+                    if finalEnd <= open.startTs + 0.05 {
+                        if let rid = open.rowId {
+                            try db.execute("DELETE FROM usage_sessions WHERE id = ?;", params: [rid])
+                        }
+                    } else if let rid = open.rowId {
+                        try db.execute("UPDATE usage_sessions SET end_ts = ? WHERE id = ?;", params: [finalEnd, rid])
+                    } else {
+                        try db.execute(
+                            """
+                            INSERT INTO usage_sessions (start_ts, end_ts, day_key, app_bundle_id, app_name, window_title, domain, category, mode)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                            """,
+                            params: [open.startTs, finalEnd, open.dayKey, open.bundleId, open.appName, open.windowTitle, open.domain, open.category, open.mode]
+                        )
+                    }
+                }
+                try db.execute(
+                    "DELETE FROM usage_sessions WHERE mode = 'active' AND start_ts >= ?;",
+                    params: [effectiveNow]
+                )
+                try db.execute(
+                    "UPDATE usage_sessions SET end_ts = ? WHERE mode = 'active' AND start_ts < ? AND end_ts > ?;",
+                    params: [effectiveNow, effectiveNow, effectiveNow]
+                )
+                try db.execute("DELETE FROM usage_sessions WHERE end_ts <= start_ts;")
+            }
         } else if state == .media {
             closeOpenSessionLocked(at: now)
         } else {
@@ -877,8 +900,10 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
 
         state = .idle
         clearBrowserCacheLocked()
-        publishLiveState(mode: "idle", appName: "", domain: "")
-        refreshTodayPublishedStats()
+        if publishUI {
+            publishLiveState(mode: "idle", appName: "", domain: "")
+            refreshTodayPublishedStats()
+        }
     }
 
     private func recordOrExtendSessionLocked(
@@ -1038,12 +1063,14 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
     private static func focusedWindowInfo(pid: pid_t, bundleId: String) -> (title: String, isPrivateWindow: Bool) {
         guard pid > 0, AXIsProcessTrusted() else { return ("", false) }
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
         var focusedWindow: CFTypeRef?
         let winErr = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindow)
         guard winErr == .success, let windowRef = focusedWindow, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else {
             return ("", false)
         }
         let windowElement = unsafeBitCast(windowRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(windowElement, 0.5)
         var titleRef: CFTypeRef?
         let titleErr = AXUIElementCopyAttributeValue(windowElement, kAXTitleAttribute as CFString, &titleRef)
         let title = (titleErr == .success) ? ((titleRef as? String) ?? "") : ""
@@ -1077,6 +1104,7 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
 
     private static func detectSafariToolbarPrivateIndicator(in element: AXUIElement, depth: Int) -> Bool {
         guard depth <= 3 else { return false }
+        AXUIElementSetMessagingTimeout(element, 0.5)
 
         if depth > 0 {
             for attr in [kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] {
@@ -1104,6 +1132,7 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         }
 
         for child in children.prefix(24) {
+            AXUIElementSetMessagingTimeout(child, 0.5)
             if depth == 0 {
                 var roleRef: CFTypeRef?
                 let role = (AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleRef) == .success)
@@ -1206,9 +1235,9 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         }
 
         // Arc uses custom OSA scripting terminology (`incognito of front window`), so evaluate asynchronously
-        // on @MainActor (OSA is main-thread-affine) without ever blocking pollQueue or stop().
+        // on a dedicated background serial queue without blocking Main Thread, pollQueue, or stop().
         if bundleId == "company.thebrowser.Browser" {
-            scheduleArcDomainQueryOnMain(pid: pid, windowTitle: windowTitle)
+            scheduleArcDomainQuery(pid: pid, windowTitle: windowTitle)
             return (cachedBrowserDomain, cachedBrowserIsPrivate)
         }
 
@@ -1233,13 +1262,13 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         return (clean, false)
     }
 
-    private func scheduleArcDomainQueryOnMain(pid: pid_t, windowTitle: String) {
+    private func scheduleArcDomainQuery(pid: pid_t, windowTitle: String) {
         guard !arcQueryInFlight else { return }
         arcQueryInFlight = true
 
-        DispatchQueue.main.async { [weak self] in
+        arcScriptQueue.async { [weak self] in
             guard let self else { return }
-            let rawResult = self.executeArcScriptOnMain(pid: pid)
+            let rawResult = self.executeArcScript(pid: pid)
             self.pollQueue.async { [weak self] in
                 guard let self else { return }
                 self.arcQueryInFlight = false
@@ -1266,8 +1295,12 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
                 self.cachedBrowserIsPrivate = isPriv
                 self.lastQueriedWindowTitle = windowTitle
 
-                if var open = self.openSession,
+                // Only backfill the active session when windowTitle is non-empty and still matches,
+                // so an empty title or tab switch never retroactively overwrites a prior tab's persisted domain.
+                if !windowTitle.isEmpty,
+                   var open = self.openSession,
                    open.bundleId == "company.thebrowser.Browser",
+                   open.windowTitle == windowTitle,
                    open.domain != domain {
                     open.domain = domain
                     open.category = Self.categorize(bundleId: open.bundleId, domain: domain)
@@ -1287,15 +1320,15 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         }
     }
 
-    private func executeArcScriptOnMain(pid: pid_t) -> (raw: String, permissionDenied: Bool) {
-        dispatchPrecondition(condition: .onQueue(.main))
+    private func executeArcScript(pid: pid_t) -> (raw: String, permissionDenied: Bool) {
+        dispatchPrecondition(condition: .onQueue(arcScriptQueue))
         guard let app = NSRunningApplication(processIdentifier: pid),
               !app.isTerminated,
               app.bundleIdentifier == "company.thebrowser.Browser" else {
             return ("", false)
         }
 
-        if mainThreadArcScript == nil {
+        if arcScript == nil {
             let source = """
             if application id "company.thebrowser.Browser" is not running then return ""
             with timeout of 2 seconds
@@ -1317,12 +1350,12 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
                 var compileErr: NSDictionary?
                 compiled.compileAndReturnError(&compileErr)
                 if compileErr == nil {
-                    mainThreadArcScript = compiled
+                    arcScript = compiled
                 }
             }
         }
 
-        guard let script = mainThreadArcScript else { return ("", false) }
+        guard let script = arcScript else { return ("", false) }
         var errorDict: NSDictionary?
         let desc = script.executeAndReturnError(&errorDict)
         if let err = errorDict {
@@ -1584,6 +1617,7 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
         let wakeObs = wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
             self?.pollQueue.async {
                 self?.isSystemAsleep = false
+                self?.isDisplayAsleep = false
                 self?.isScreenLocked = Self.querySystemScreenLocked()
                 self?.lastPollTs = Date().timeIntervalSince1970
             }
@@ -1657,13 +1691,22 @@ public final class UsageTrackerModule: ObservableObject, KKModule {
 
     public func recentDayKeys(days: Int, endDate: Date = Date()) -> [String] {
         let count = max(1, days)
-        let boundary = settingsProvider().usageDayBoundaryHour
+        let boundary = min(max(0, settingsProvider().usageDayBoundaryHour), 23)
         let cal = Calendar.current
+        let endHour = cal.component(.hour, from: endDate)
+        let logicalEnd: Date
+        if endHour < boundary, let prev = cal.date(byAdding: .day, value: -1, to: endDate) {
+            logicalEnd = prev
+        } else {
+            logicalEnd = endDate
+        }
+        let anchorDay = cal.startOfDay(for: logicalEnd)
         var result: [String] = []
         result.reserveCapacity(count)
         for offset in stride(from: count - 1, through: 0, by: -1) {
-            if let d = cal.date(byAdding: .day, value: -offset, to: endDate) {
-                result.append(Self.dayKey(for: d, boundaryHour: boundary, calendar: cal))
+            if let d = cal.date(byAdding: .day, value: -offset, to: anchorDay) {
+                let comps = cal.dateComponents([.year, .month, .day], from: d)
+                result.append(String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1))
             }
         }
         return result

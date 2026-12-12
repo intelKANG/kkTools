@@ -508,10 +508,14 @@ public struct SettingsView: View {
         return KKTheme.textSecondary
     }
 
-    private func formatUpdateCheckTime(_ timestamp: TimeInterval) -> String {
+    private static let updateCheckTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: Date(timeIntervalSince1970: timestamp))
+        return formatter
+    }()
+
+    private func formatUpdateCheckTime(_ timestamp: TimeInterval) -> String {
+        Self.updateCheckTimeFormatter.string(from: Date(timeIntervalSince1970: timestamp))
     }
 
     @ViewBuilder

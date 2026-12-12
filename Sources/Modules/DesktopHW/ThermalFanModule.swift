@@ -392,24 +392,6 @@ public struct FanCurveConfig: Codable, Equatable, Sendable {
         smoothCurve: true
     )
 
-    public static let silentPreset = FanCurveConfig(
-        sensor: .compositePackage,
-        startTempC: 25,
-        maxTempC: 94,
-        minRPM: 1050,
-        maxTempCompat: (),
-        maxRPM: 4300,
-        hysteresisC: 3.0,
-        customPoints: [
-            FanCurvePoint(tempC: 25, rpm: 1050),
-            FanCurvePoint(tempC: 65, rpm: 1100),
-            FanCurvePoint(tempC: 75, rpm: 1650),
-            FanCurvePoint(tempC: 85, rpm: 2800),
-            FanCurvePoint(tempC: 94, rpm: 4300)
-        ],
-        smoothCurve: true
-    )
-
     public static let balancedPreset = FanCurveConfig(
         sensor: .compositePackage,
         startTempC: 25,
@@ -483,29 +465,6 @@ public struct FanCurveConfig: Codable, Equatable, Sendable {
                 FanCurvePoint(tempC: 100, rpm: scaled(3504))
             ],
             smoothCurve: false
-        )
-    }
-
-    private init(
-        sensor: FanCurveSensor,
-        startTempC: Double,
-        maxTempC: Double,
-        minRPM: Int,
-        maxTempCompat: Void,
-        maxRPM: Int,
-        hysteresisC: Double,
-        customPoints: [FanCurvePoint],
-        smoothCurve: Bool
-    ) {
-        self.init(
-            sensor: sensor,
-            startTempC: startTempC,
-            maxTempC: maxTempC,
-            minRPM: minRPM,
-            maxRPM: maxRPM,
-            hysteresisC: hysteresisC,
-            customPoints: customPoints,
-            smoothCurve: smoothCurve
         )
     }
 
@@ -1724,7 +1683,7 @@ public final class AppleSMCClient: @unchecked Sendable {
             guard let group = Self.classifyTempKey(key) else { continue }
             if let val = readKeyLocked(key),
                let temp = Self.decodeNumeric(val),
-               temp >= 15.0 && temp <= 115.0 {
+               temp >= 15.0 && temp <= 145.0 {
                 found.append((key, group))
             }
         }
@@ -1834,7 +1793,7 @@ public final class AppleSMCClient: @unchecked Sendable {
         for (key, group) in discoveredTempKeys {
             guard let val = readKeyLocked(key),
                   let temp = Self.decodeNumeric(val),
-                  temp >= 15.0 && temp <= 115.0 else {
+                  temp >= 15.0 && temp <= 145.0 else {
                 continue
             }
             readings.append(ThermalSensorReading(
@@ -2409,8 +2368,9 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     @Published public var safetyGuardEnabled: Bool = true {
         didSet {
             guard isLoaded else { return }
-            if !safetyGuardEnabled && safetyOverrideActive {
+            if !safetyGuardEnabled && (safetyOverrideActive || safetyOverridePendingRetry) {
                 safetyOverrideActive = false
+                safetyOverridePendingRetry = false
                 safetyOverrideReason = nil
                 sustainedSafetySeconds = 0
             }
@@ -2559,6 +2519,9 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     private var sustainedSafetySeconds: Double = 0
     private var sustainedExtremeHotspotSeconds: Double = 0
     private var lastSafetyCheckTimestamp: TimeInterval = 0
+    private var safetyOverridePendingRetry: Bool = false
+    private var isApplyingSafetyOverride: Bool = false
+    private var isRefreshingDrives: Bool = false
 
     private var settingsCancellable: AnyCancellable?
     private var sleepObserver: NSObjectProtocol?
@@ -2582,6 +2545,23 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
             }
         }
         isLoaded = true
+    }
+
+    deinit {
+        curveConfigDebounceWorkItem?.cancel()
+        smcTimer?.cancel()
+        driveTimer?.cancel()
+        scheduleTimer?.cancel()
+        settingsCancellable?.cancel()
+        if let obs = sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = terminateObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     // MARK: - CLI Privileged Entry Point (Called by main.swift BEFORE NSApplication)
@@ -3006,7 +2986,7 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
 
         evaluateSafetyGuardOnTick()
 
-        if !safetyOverrideActive && hasFans && effectiveControlModeIsDynamic() {
+        if !safetyOverrideActive && !safetyOverridePendingRetry && hasFans && effectiveControlModeIsDynamic() {
             evaluateCurveIfNeeded(force: false)
         } else {
             stepPassiveSmoothingPreview()
@@ -3146,10 +3126,11 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
             || scheduleEnabled
             || fans.contains(where: { $0.mode == .manual })
 
-        guard hasFans, (isUnderCustomControl || safetyOverrideActive) else {
+        guard hasFans, (isUnderCustomControl || safetyOverrideActive || safetyOverridePendingRetry) else {
             sustainedSafetySeconds = 0
             sustainedExtremeHotspotSeconds = 0
             lastSafetyCheckTimestamp = 0
+            safetyOverridePendingRetry = false
             if safetyOverrideActive {
                 safetyOverrideActive = false
                 safetyOverrideReason = nil
@@ -3199,32 +3180,66 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
             shouldOverride = (instantPackageTrigger && sustainedSafetySeconds >= 6.0) || extremeTrigger
         }
 
-        if shouldOverride && !safetyOverrideActive {
-            safetyOverrideActive = true
-            curveControlStatusText = "高温保护满速强冷中"
+        if shouldOverride && (!safetyOverrideActive || safetyOverridePendingRetry) {
+            guard !isApplyingSafetyOverride else { return }
+            isApplyingSafetyOverride = true
+            safetyOverridePendingRetry = true
             let displayTemp = pkgTemp ?? cpuMaxTemp
             let tempStr = displayTemp.map { String(format: "%.1f°C", $0) } ?? "--"
             let reason = "高温保护已触发（核心均温 \(tempStr) ≥ \(Int(safetyTempC))°C），风扇已接管强冷"
-            safetyOverrideReason = reason
-            NotificationCenter.default.post(
-                name: Self.showHUDNotification,
-                object: nil,
-                userInfo: ["title": reason]
-            )
-
             let maxCoolingRPM = fans.map(\.maxRPM).max() ?? 4900
-            Task { [weak self] in
+            if !safetyOverrideActive {
+                curveControlStatusText = "高温保护触发中…"
+            }
+
+            Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer { self.isApplyingSafetyOverride = false }
                 let res = await self.executeFanControl(mode: .manual, targetRPM: maxCoolingRPM, fanIndex: nil, silent: true)
-                if !res.success {
-                    _ = await self.executeFanControl(mode: .auto, targetRPM: nil, fanIndex: nil, silent: true)
+                if res.success {
+                    let wasActive = self.safetyOverrideActive
+                    self.safetyOverrideActive = true
+                    self.safetyOverridePendingRetry = false
+                    self.curveControlStatusText = "高温保护满速强冷中"
+                    self.safetyOverrideReason = reason
+                    if !wasActive {
+                        NotificationCenter.default.post(
+                            name: Self.showHUDNotification,
+                            object: nil,
+                            userInfo: ["title": reason]
+                        )
+                    }
+                    return
+                }
+                let autoRes = await self.executeFanControl(mode: .auto, targetRPM: nil, fanIndex: nil, silent: true)
+                if autoRes.success {
+                    let wasActive = self.safetyOverrideActive
+                    self.safetyOverrideActive = true
+                    self.safetyOverridePendingRetry = false
+                    self.curveControlStatusText = "高温保护自动强冷中"
+                    self.safetyOverrideReason = reason
+                    if !wasActive {
+                        NotificationCenter.default.post(
+                            name: Self.showHUDNotification,
+                            object: nil,
+                            userInfo: ["title": reason]
+                        )
+                    }
+                } else {
+                    // Keep safetyOverrideActive = false and safetyOverridePendingRetry = true
+                    // so the very next tick retries max-RPM override instead of stalling at low RPM.
+                    self.safetyOverrideActive = false
+                    self.safetyOverridePendingRetry = true
                 }
             }
-        } else if !shouldOverride && safetyOverrideActive {
+        } else if !shouldOverride && (safetyOverrideActive || safetyOverridePendingRetry) {
+            let wasActive = safetyOverrideActive
             safetyOverrideActive = false
+            safetyOverridePendingRetry = false
             safetyOverrideReason = nil
             sustainedSafetySeconds = 0
             sustainedExtremeHotspotSeconds = 0
+            guard wasActive else { return }
             NotificationCenter.default.post(
                 name: Self.showHUDNotification,
                 object: nil,
@@ -4287,14 +4302,14 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
         let shellCmd: String
         if let tmpPath {
             let quotedTmp = Self.shellSingleQuote(tmpPath)
-            shellCmd = "install -m 0440 -o root -g wheel \(quotedTmp) \(Self.sudoersPath) && /usr/sbin/visudo -cf \(Self.sudoersPath) && rm -f \(quotedTmp) && \(smcShellChain)"
+            shellCmd = "/usr/sbin/visudo -cf \(quotedTmp) && install -m 0440 -o root -g wheel \(quotedTmp) \(Self.sudoersPath) && rm -f \(quotedTmp) && \(smcShellChain)"
         } else {
             shellCmd = smcShellChain
         }
         let script = "do shell script \"\(Self.appleScriptEscape(shellCmd))\" with administrator privileges"
 
         let osaRes = await Task.detached(priority: .userInitiated) {
-            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script])
+            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script], timeoutSeconds: nil)
             if let tmpPath {
                 try? FileManager.default.removeItem(atPath: tmpPath)
             }
@@ -4322,17 +4337,56 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
 
     // MARK: - Unattended Schedule Authorization (/etc/sudoers.d/kktool-smc)
 
+    private nonisolated static func sanitizedSudoersCommandPath(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty, rawPath.hasPrefix("/") else { return nil }
+        let forbiddenChars: Set<Character> = [":", ",", "=", "\\", "\"", "'"]
+        for scalar in rawPath.unicodeScalars {
+            if CharacterSet.controlCharacters.contains(scalar) {
+                return nil
+            }
+        }
+        if rawPath.contains(where: { forbiddenChars.contains($0) }) {
+            return nil
+        }
+        return rawPath.replacingOccurrences(of: " ", with: "\\ ")
+    }
+
     private nonisolated static func writeTemporarySudoersFile(exePath: String) -> String? {
         let user = NSUserName()
+        guard !user.isEmpty,
+              user.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespaces.contains($0) }),
+              !user.contains(":"),
+              !user.contains(",") else {
+            return nil
+        }
+        guard let escapedExe = sanitizedSudoersCommandPath(exePath) else {
+            return nil
+        }
         let appExe = "/Applications/kkTools.app/Contents/MacOS/kkTools"
-        var lines: [String] = ["\(user) ALL=(root) NOPASSWD: \(exePath) --smc-set *"]
-        if exePath != appExe {
-            lines.append("\(user) ALL=(root) NOPASSWD: \(appExe) --smc-set *")
+        var lines: [String] = ["\(user) ALL=(root) NOPASSWD: \(escapedExe) --smc-set *"]
+        if exePath != appExe, let escapedAppExe = sanitizedSudoersCommandPath(appExe) {
+            lines.append("\(user) ALL=(root) NOPASSWD: \(escapedAppExe) --smc-set *")
         }
         let sudoersContent = lines.joined(separator: "\n") + "\n"
-        let tmpPath = "/tmp/kktool_sudoers_\(ProcessInfo.processInfo.processIdentifier)_\(UUID().uuidString.prefix(8))"
+        let fm = FileManager.default
+        let tmpDir = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent(".kktool", isDirectory: true)
+            .appendingPathComponent("tmp", isDirectory: true)
         do {
-            try sudoersContent.write(toFile: tmpPath, atomically: true, encoding: .utf8)
+            try fm.createDirectory(
+                at: tmpDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpDir.path)
+            let tmpPath = tmpDir
+                .appendingPathComponent("kktool_sudoers_\(ProcessInfo.processInfo.processIdentifier)_\(UUID().uuidString.prefix(8))")
+                .path
+            let data = Data(sudoersContent.utf8)
+            guard fm.createFile(atPath: tmpPath, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                return nil
+            }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpPath)
             return tmpPath
         } catch {
             return nil
@@ -4441,11 +4495,11 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
         }
 
         let quotedTmp = Self.shellSingleQuote(tmpPath)
-        let shellCmd = "install -m 0440 -o root -g wheel \(quotedTmp) \(Self.sudoersPath) && /usr/sbin/visudo -cf \(Self.sudoersPath) && rm -f \(quotedTmp)"
+        let shellCmd = "/usr/sbin/visudo -cf \(quotedTmp) && install -m 0440 -o root -g wheel \(quotedTmp) \(Self.sudoersPath) && rm -f \(quotedTmp)"
         let script = "do shell script \"\(Self.appleScriptEscape(shellCmd))\" with administrator privileges"
 
         Task.detached(priority: .userInitiated) {
-            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script])
+            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script], timeoutSeconds: nil)
             try? FileManager.default.removeItem(atPath: tmpPath)
             let installedNow = FileManager.default.fileExists(atPath: Self.sudoersPath)
             await MainActor.run { [weak self] in
@@ -4492,7 +4546,7 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
         let script = "do shell script \"\(Self.appleScriptEscape(shellCmd))\" with administrator privileges"
 
         Task.detached(priority: .userInitiated) {
-            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script])
+            let res = Self.runProcess("/usr/bin/osascript", arguments: ["-e", script], timeoutSeconds: nil)
             let stillReady = (Self.runProcess("/usr/bin/sudo", arguments: ["-n", exePath, "--smc-set", "--check"]).exitCode == 0)
             let installedNow = FileManager.default.fileExists(atPath: Self.sudoersPath)
             await MainActor.run { [weak self] in
@@ -4817,10 +4871,13 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     // MARK: - External Drive Temperature Probing (Native IOKit NVMe SMART + smartctl fallback)
 
     public func refreshExternalDrives() {
+        guard !isRefreshingDrives else { return }
+        isRefreshingDrives = true
         Task.detached(priority: .utility) {
             let drives = await Self.probeExternalDrivesAsync()
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.isRefreshingDrives = false
                 self.externalDrives = drives
                 self.maxExternalDriveTemp = drives.compactMap(\.temperatureC).max()
                 self.rebuildCombinedSensors()
@@ -5017,7 +5074,11 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    private nonisolated static func runProcess(_ path: String, arguments: [String]) -> (exitCode: Int32, stdout: String, stderr: String) {
+    private nonisolated static func runProcess(
+        _ path: String,
+        arguments: [String],
+        timeoutSeconds: TimeInterval? = 5.0
+    ) -> (exitCode: Int32, stdout: String, stderr: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = arguments
@@ -5041,7 +5102,30 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
                 errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                 group.leave()
             }
-            group.wait()
+
+            var timedOut = false
+            if let timeout = timeoutSeconds, timeout > 0 {
+                if group.wait(timeout: .now() + timeout) == .timedOut {
+                    timedOut = true
+                    if proc.isRunning {
+                        proc.terminate()
+                        let killDeadline = Date().addingTimeInterval(0.5)
+                        while proc.isRunning && Date() < killDeadline {
+                            Thread.sleep(forTimeInterval: 0.05)
+                        }
+                        if proc.isRunning {
+                            kill(proc.processIdentifier, SIGKILL)
+                        }
+                    }
+                    _ = group.wait(timeout: .now() + 1.0)
+                }
+            } else {
+                group.wait()
+            }
+
+            if timedOut {
+                return (-1, "", "Process timed out after \(Int(timeoutSeconds ?? 5))s")
+            }
             proc.waitUntilExit()
             return (
                 proc.terminationStatus,

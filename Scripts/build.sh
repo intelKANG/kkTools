@@ -231,24 +231,24 @@ fi
 if [[ "$INSTALL" -eq 1 ]]; then
     echo "==> Installing to /Applications/kkTools.app..."
     for proc_name in kkTool kkTools; do
-        if pgrep -x "$proc_name" >/dev/null 2>&1; then
-            killall -TERM "$proc_name" 2>/dev/null || true
+        if pgrep -u "$UID" -x "$proc_name" >/dev/null 2>&1; then
+            pkill -TERM -u "$UID" -x "$proc_name" 2>/dev/null || true
             for _ in 1 2 3 4 5 6 7 8 9 10; do
-                if ! pgrep -x "$proc_name" >/dev/null 2>&1; then
+                if ! pgrep -u "$UID" -x "$proc_name" >/dev/null 2>&1; then
                     break
                 fi
                 sleep 0.15
             done
-            if pgrep -x "$proc_name" >/dev/null 2>&1; then
-                pkill -9 -x "$proc_name" 2>/dev/null || true
+            if pgrep -u "$UID" -x "$proc_name" >/dev/null 2>&1; then
+                pkill -9 -u "$UID" -x "$proc_name" 2>/dev/null || true
                 sleep 0.1
             fi
         fi
     done
 
     # Terminate any old/new FinderSync workers and unregister legacy & build copies BEFORE installing /Applications/kkTools.app
-    pkill -f "kkToolFinder.appex/Contents/MacOS/kkToolFinder" 2>/dev/null || true
-    pkill -f "kkToolsFinder.appex/Contents/MacOS/kkToolsFinder" 2>/dev/null || true
+    pkill -u "$UID" -f "kkToolFinder.appex/Contents/MacOS/kkToolFinder" 2>/dev/null || true
+    pkill -u "$UID" -f "kkToolsFinder.appex/Contents/MacOS/kkToolsFinder" 2>/dev/null || true
     pluginkit -r "/Applications/kkTool.app/Contents/PlugIns/kkToolFinder.appex" 2>/dev/null || true
     pluginkit -r "$LEGACY_APP_BUNDLE/Contents/PlugIns/kkToolFinder.appex" 2>/dev/null || true
     pluginkit -r "$APP_BUNDLE/Contents/PlugIns/kkToolsFinder.appex" 2>/dev/null || true
@@ -261,8 +261,29 @@ if [[ "$INSTALL" -eq 1 ]]; then
         "$LSREGISTER" -u "$APP_BUNDLE" 2>/dev/null || true
     fi
 
-    rm -rf "/Applications/kkTool.app" "$LEGACY_APP_BUNDLE" "/Applications/kkTools.app"
-    ditto "$APP_BUNDLE" "/Applications/kkTools.app"
+    rm -rf "/Applications/kkTool.app" "$LEGACY_APP_BUNDLE"
+    DST_APP="/Applications/kkTools.app"
+    STAGE_APP="/Applications/kkTools.app.new.$$"
+    BAK_APP="/Applications/kkTools.app.bak.$$"
+    rm -rf "$STAGE_APP" "$BAK_APP"
+    if ! ditto "$APP_BUNDLE" "$STAGE_APP"; then
+        rm -rf "$STAGE_APP"
+        echo "Error: Failed to stage $APP_BUNDLE to $STAGE_APP" >&2
+        exit 1
+    fi
+    if [[ -d "$DST_APP" ]]; then
+        mv "$DST_APP" "$BAK_APP"
+    fi
+    if mv "$STAGE_APP" "$DST_APP"; then
+        rm -rf "$BAK_APP"
+    else
+        rm -rf "$STAGE_APP"
+        if [[ -d "$BAK_APP" ]]; then
+            mv "$BAK_APP" "$DST_APP" || true
+        fi
+        echo "Error: Failed to swap $DST_APP into place (rolled back)" >&2
+        exit 1
+    fi
 
     if [[ -x "$LSREGISTER" ]]; then
         "$LSREGISTER" -u "$APP_BUNDLE" 2>/dev/null || true
@@ -284,8 +305,8 @@ if [[ "$INSTALL" -eq 1 ]]; then
         echo "==> Handshaking kkToolsFinder.appex with Finder..."
         CONNECTED_COPIES=0
         for attempt in 1 2 3 4 5; do
-            pkill -f "kkToolFinder.appex/Contents/MacOS/kkToolFinder" 2>/dev/null || true
-            pkill -f "kkToolsFinder.appex/Contents/MacOS/kkToolsFinder" 2>/dev/null || true
+            pkill -u "$UID" -f "kkToolFinder.appex/Contents/MacOS/kkToolFinder" 2>/dev/null || true
+            pkill -u "$UID" -f "kkToolsFinder.appex/Contents/MacOS/kkToolsFinder" 2>/dev/null || true
             pluginkit -e ignore -i com.kang.kktool.findersync 2>/dev/null || true
             sleep 0.35
             pluginkit -e use -i com.kang.kktool.findersync 2>/dev/null || true

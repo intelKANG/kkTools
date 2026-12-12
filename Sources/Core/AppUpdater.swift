@@ -132,7 +132,7 @@ public final class AppUpdater: ObservableObject {
     private var initialCheckScheduled = false
 
     public var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.7.2"
     }
 
     public var availableRelease: UpdateReleaseInfo? {
@@ -281,11 +281,72 @@ public final class AppUpdater: ObservableObject {
         compareVersions(remote, current) == .orderedDescending
     }
 
+    public nonisolated static func isValidSHA256Hex(_ value: String) -> Bool {
+        value.count == 64 && value.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    public nonisolated static func validatedArchiveFilename(for downloadURL: URL) -> String? {
+        switch downloadURL.pathExtension.lowercased() {
+        case "dmg":
+            return "update.dmg"
+        case "zip":
+            return "update.zip"
+        default:
+            return nil
+        }
+    }
+
+    public nonisolated static func isAllowedDownloadURL(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.user == nil,
+              url.password == nil,
+              !url.pathComponents.contains(".."),
+              url.standardized.path.lowercased().hasPrefix("/intelkang/kktools/"),
+              validatedArchiveFilename(for: url) != nil else {
+            return false
+        }
+        return true
+    }
+
+    public nonisolated static func parseTeamIdentifier(fromCodesignOutput output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("TeamIdentifier=") else { continue }
+            let value = String(line.dropFirst("TeamIdentifier=".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty,
+                  value.lowercased() != "not set",
+                  value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+                return nil
+            }
+            return value
+        }
+        return nil
+    }
+
+    public nonisolated static func currentBundleTeamIdentifier(bundleURL: URL = Bundle.main.bundleURL) -> String? {
+        let res = SubprocessRunner.run("/usr/bin/codesign", arguments: ["-dvv", bundleURL.path], timeout: 10)
+        return parseTeamIdentifier(fromCodesignOutput: res.stderr + "\n" + res.stdout)
+    }
+
+    public nonisolated static func codesignVerifyArguments(forAppAt appPath: String, expectedTeamID: String?) -> [String] {
+        if let teamID = expectedTeamID,
+           !teamID.isEmpty,
+           teamID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            let requirement = "anchor apple generic and identifier \"\(expectedBundleIdentifier)\" and certificate leaf[subject.OU] = \"\(teamID)\""
+            return ["--verify", "--deep", "--strict", "-R", requirement, appPath]
+        }
+        return ["--verify", "--deep", "--strict", appPath]
+    }
+
     public nonisolated static func parseManifestData(_ data: Data, isGitHubAPI: Bool) -> UpdateReleaseInfo? {
         if !isGitHubAPI {
             if let decoded = try? JSONDecoder().decode(UpdateReleaseInfo.self, from: data),
                !decoded.version.isEmpty,
-               URL(string: decoded.downloadURL) != nil {
+               isAllowedDownloadURL(decoded.downloadURL),
+               isValidSHA256Hex(decoded.sha256) {
                 return decoded
             }
             return nil
@@ -314,7 +375,7 @@ public final class AppUpdater: ObservableObject {
 
         guard let asset = chosenAsset,
               let downloadURL = asset["browser_download_url"] as? String,
-              URL(string: downloadURL) != nil else {
+              isAllowedDownloadURL(downloadURL) else {
             return nil
         }
 
@@ -335,7 +396,7 @@ public final class AppUpdater: ObservableObject {
             minMacOS: "14.0",
             assetName: assetName,
             downloadURL: downloadURL,
-            sha256: digestField.count == 64 ? digestField : "",
+            sha256: isValidSHA256Hex(digestField) ? digestField : "",
             sizeBytes: sizeBytes,
             releaseNotes: body
         )
@@ -422,11 +483,18 @@ public final class AppUpdater: ObservableObject {
             var lastErrorSummary = "所有更新源均无法连接，请检查网络或切换更新源"
 
             for ep in endpoints {
-                if Task.isCancelled { return }
+                if Task.isCancelled {
+                    self.state = .idle
+                    return
+                }
                 self.state = .checking(sourceName: ep.name)
 
                 do {
                     let data = try await Self.fetchManifestBytes(from: ep)
+                    if Task.isCancelled {
+                        self.state = .idle
+                        return
+                    }
                     guard let info = Self.parseManifestData(data, isGitHubAPI: ep.isGitHubAPI) else {
                         lastErrorSummary = "\(ep.name) 返回的更新清单格式无效"
                         continue
@@ -468,10 +536,22 @@ public final class AppUpdater: ObservableObject {
                         }
                     }
                     return
+                } catch is CancellationError {
+                    self.state = .idle
+                    return
                 } catch {
+                    if Task.isCancelled {
+                        self.state = .idle
+                        return
+                    }
                     lastErrorSummary = "\(ep.name)：\(error.localizedDescription)"
                     continue
                 }
+            }
+
+            if Task.isCancelled {
+                self.state = .idle
+                return
             }
 
             if manual {
@@ -506,11 +586,13 @@ public final class AppUpdater: ObservableObject {
         silent: Bool,
         fallbackSourceName: String?
     ) async {
-        guard let canonicalURL = URL(string: release.downloadURL) else {
+        guard Self.isAllowedDownloadURL(release.downloadURL),
+              let canonicalURL = URL(string: release.downloadURL),
+              let archiveFilename = Self.validatedArchiveFilename(for: canonicalURL) else {
             if silent, let src = fallbackSourceName {
                 state = .available(release, sourceName: src)
             } else {
-                state = .failed(message: "更新包下载地址无效")
+                state = .failed(message: "更新包下载地址无效或不受信任")
             }
             return
         }
@@ -521,9 +603,7 @@ public final class AppUpdater: ObservableObject {
         let stagingRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("kktools-update-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-        let archiveDest = stagingRoot.appendingPathComponent(
-            release.assetName.isEmpty ? "kkTools-v\(release.version)-arm64.dmg" : release.assetName
-        )
+        let archiveDest = stagingRoot.appendingPathComponent(archiveFilename)
 
         var downloadedOK = false
         var lastError = "所有镜像均下载失败"
@@ -531,6 +611,7 @@ public final class AppUpdater: ObservableObject {
         for ep in endpoints {
             if Task.isCancelled {
                 try? FileManager.default.removeItem(at: stagingRoot)
+                self.state = .idle
                 return
             }
             try? FileManager.default.removeItem(at: archiveDest)
@@ -546,11 +627,27 @@ public final class AppUpdater: ObservableObject {
                     }
                 }
 
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: stagingRoot)
+                    self.state = .idle
+                    return
+                }
+
                 self.state = .verifying(release)
                 if !release.sha256.isEmpty {
+                    guard Self.isValidSHA256Hex(release.sha256) else {
+                        try? FileManager.default.removeItem(at: archiveDest)
+                        lastError = "更新清单 SHA-256 格式无效"
+                        continue
+                    }
                     let actualHash = try await Task.detached(priority: .userInitiated) {
                         try Self.sha256Hex(ofFileAt: archiveDest)
                     }.value
+                    if Task.isCancelled {
+                        try? FileManager.default.removeItem(at: stagingRoot)
+                        self.state = .idle
+                        return
+                    }
                     if actualHash.lowercased() != release.sha256.lowercased() {
                         try? FileManager.default.removeItem(at: archiveDest)
                         lastError = "\(ep.name) 文件校验不匹配，已自动切换下一节点"
@@ -561,11 +658,26 @@ public final class AppUpdater: ObservableObject {
                 self.lastUsedSourceName = ep.name
                 downloadedOK = true
                 break
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(at: stagingRoot)
+                self.state = .idle
+                return
             } catch {
                 try? FileManager.default.removeItem(at: archiveDest)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: stagingRoot)
+                    self.state = .idle
+                    return
+                }
                 lastError = "\(ep.name)：\(error.localizedDescription)"
                 continue
             }
+        }
+
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            self.state = .idle
+            return
         }
 
         guard downloadedOK else {
@@ -582,14 +694,17 @@ public final class AppUpdater: ObservableObject {
         // Extract (.dmg or .zip) & verify code signature off the main thread
         self.state = .verifying(release)
         let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
+        let expectedTeamID = Self.currentBundleTeamIdentifier()
         let verification = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
             do {
+                if Task.isCancelled { return .failure(CancellationError()) }
                 try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
                 let appURL: URL
                 if archiveDest.pathExtension.lowercased() == "dmg" {
-                    let attachRes = Self.runTool(
+                    let attachRes = SubprocessRunner.run(
                         "/usr/bin/hdiutil",
-                        args: ["attach", "-nobrowse", "-readonly", "-noverify", "-plist", archiveDest.path]
+                        arguments: ["attach", "-nobrowse", "-readonly", "-noverify", "-plist", archiveDest.path],
+                        timeout: 120
                     )
                     guard attachRes.exitCode == 0,
                           let plistData = attachRes.stdout.data(using: .utf8),
@@ -599,8 +714,10 @@ public final class AppUpdater: ObservableObject {
                         return .failure(KKError("挂载 DMG 镜像失败：\(attachRes.stderr)"))
                     }
                     defer {
-                        _ = Self.runTool("/usr/bin/hdiutil", args: ["detach", mountPoint, "-force"])
+                        _ = SubprocessRunner.run("/usr/bin/hdiutil", arguments: ["detach", mountPoint, "-force"], timeout: 30)
                     }
+
+                    if Task.isCancelled { return .failure(CancellationError()) }
 
                     let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
                     let mountedCandidate = mountURL.appendingPathComponent("kkTools.app", isDirectory: true)
@@ -617,13 +734,13 @@ public final class AppUpdater: ObservableObject {
                     }
 
                     let copiedAppURL = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
-                    let copyRes = Self.runTool("/usr/bin/ditto", args: [sourceAppURL.path, copiedAppURL.path])
+                    let copyRes = SubprocessRunner.run("/usr/bin/ditto", arguments: [sourceAppURL.path, copiedAppURL.path], timeout: 120)
                     guard copyRes.exitCode == 0 else {
                         return .failure(KKError("提取 kkTools.app 失败：\(copyRes.stderr)"))
                     }
                     appURL = copiedAppURL
                 } else {
-                    let dittoRes = Self.runTool("/usr/bin/ditto", args: ["-x", "-k", archiveDest.path, extractDir.path])
+                    let dittoRes = SubprocessRunner.run("/usr/bin/ditto", arguments: ["-x", "-k", archiveDest.path, extractDir.path], timeout: 120)
                     guard dittoRes.exitCode == 0 else {
                         return .failure(KKError("解压更新包失败：\(dittoRes.stderr)"))
                     }
@@ -641,6 +758,8 @@ public final class AppUpdater: ObservableObject {
                     }
                 }
 
+                if Task.isCancelled { return .failure(CancellationError()) }
+
                 let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
                 guard let plistData = try? Data(contentsOf: plistURL),
                       let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
@@ -649,7 +768,8 @@ public final class AppUpdater: ObservableObject {
                     return .failure(KKError("更新包 Bundle ID 校验失败"))
                 }
 
-                let signRes = Self.runTool("/usr/bin/codesign", args: ["--verify", "--deep", "--strict", appURL.path])
+                let verifyArgs = Self.codesignVerifyArguments(forAppAt: appURL.path, expectedTeamID: expectedTeamID)
+                let signRes = SubprocessRunner.run("/usr/bin/codesign", arguments: verifyArgs, timeout: 30)
                 guard signRes.exitCode == 0 else {
                     return .failure(KKError("更新包签名校验失败：\(signRes.stderr)"))
                 }
@@ -662,6 +782,7 @@ public final class AppUpdater: ObservableObject {
 
         if Task.isCancelled {
             try? FileManager.default.removeItem(at: stagingRoot)
+            self.state = .idle
             return
         }
 
@@ -847,70 +968,38 @@ public final class AppUpdater: ObservableObject {
         to destination: URL,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let delegate = ArchiveDownloadDelegate(
-                destination: destination,
-                onProgress: onProgress,
-                onFinish: { result in
-                    continuation.resume(with: result)
+        try Task.checkCancellation()
+        let taskBox = DownloadTaskBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let delegate = ArchiveDownloadDelegate(
+                    destination: destination,
+                    onProgress: onProgress,
+                    onFinish: { result in
+                        continuation.resume(with: result)
+                    }
+                )
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 20
+                config.timeoutIntervalForResource = 180
+                config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                delegate.session = session
+
+                var req = URLRequest(url: url)
+                req.setValue("kkTools-Updater/1.6", forHTTPHeaderField: "User-Agent")
+                let task = session.downloadTask(with: req)
+                if taskBox.register(task: task, session: session) {
+                    task.resume()
+                } else {
+                    task.cancel()
+                    session.invalidateAndCancel()
+                    delegate.cancelImmediately()
                 }
-            )
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 20
-            config.timeoutIntervalForResource = 180
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-            delegate.session = session
-
-            var req = URLRequest(url: url)
-            req.setValue("kkTools-Updater/1.6", forHTTPHeaderField: "User-Agent")
-            let task = session.downloadTask(with: req)
-            task.resume()
+            }
+        } onCancel: {
+            taskBox.cancel()
         }
-    }
-
-    private nonisolated static func runTool(_ path: String, args: [String]) -> (exitCode: Int32, stdout: String, stderr: String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        do {
-            try proc.run()
-        } catch {
-            return (-1, "", error.localizedDescription)
-        }
-
-        try? outPipe.fileHandleForWriting.close()
-        try? errPipe.fileHandleForWriting.close()
-
-        let group = DispatchGroup()
-        var outData = Data()
-        var errData = Data()
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            try? outPipe.fileHandleForReading.close()
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            try? errPipe.fileHandleForReading.close()
-            group.leave()
-        }
-
-        proc.waitUntilExit()
-        group.wait()
-        return (
-            proc.terminationStatus,
-            String(data: outData, encoding: .utf8) ?? "",
-            String(data: errData, encoding: .utf8) ?? ""
-        )
     }
 
     private nonisolated static func shellQuote(_ value: String) -> String {
@@ -919,6 +1008,37 @@ public final class AppUpdater: ObservableObject {
 }
 
 // MARK: - Download Delegate
+
+private final class DownloadTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isCancelled = false
+    private var task: URLSessionDownloadTask?
+    private weak var session: URLSession?
+
+    /// Returns `true` if registered and safe to start; `false` if already cancelled.
+    func register(task: URLSessionDownloadTask, session: URLSession) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isCancelled {
+            return false
+        }
+        self.task = task
+        self.session = session
+        return true
+    }
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let activeTask = task
+        let activeSession = session
+        task = nil
+        session = nil
+        lock.unlock()
+        activeTask?.cancel()
+        activeSession?.invalidateAndCancel()
+    }
+}
 
 private final class ArchiveDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
@@ -935,6 +1055,10 @@ private final class ArchiveDownloadDelegate: NSObject, URLSessionDownloadDelegat
         self.destination = destination
         self.onProgress = onProgress
         self.onFinish = onFinish
+    }
+
+    func cancelImmediately() {
+        complete(.failure(CancellationError()))
     }
 
     private func complete(_ result: Result<Void, Error>) {

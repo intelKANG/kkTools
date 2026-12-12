@@ -1,12 +1,12 @@
 {
-  "version": "1.7.1",
-  "build": 171,
-  "tag": "v1.7.1",
-  "publishedAt": "2026-12-12T09:06:00Z",
+  "version": "1.7.2",
+  "build": 172,
+  "tag": "v1.7.2",
+  "publishedAt": "2026-12-12T17:28:00Z",
   "minMacOS": "14.0",
-  "assetName": "kkTools-v1.7.1-arm64.dmg",
-  "downloadURL": "https://github.com/intelKANG/kkTools/releases/download/v1.7.1/kkTools-v1.7.1-arm64.dmg",
-  "sha256": "ab6300ec89aa97e87fe5dc3a0f58f7e542ebf2a73af2bc2955a8c380b3ce4bc1",
-  "sizeBytes": 5004022,
-  "releaseNotes": "## kkTools v1.7.1\n- 原生克制视觉统一：分段控件、预设卡片与筛选胶囊全面采用 macOS 原生凹槽轨道 + 中性高亮风格，扁平化菜单栏 8 宫格快捷操作并弱化底部退出按钮\n- 防休眠交互精简：移除冗余「定时 ▾」下拉按钮，开启后原地展开 30 分钟 / 1 小时 / 永久等宽分段切换并记住上次偏好\n- 温控默认智能静音：全新安装默认采用「智能静音」模式，兼顾日常静音与高负载散热\n- 自动更新升级：首次开启默认启用「自动更新」（可在设置中随时开关），发现新版本后优先通过国内镜像静默下载校验，支持一键重启安装或退出时自动完成升级\n- 介绍页焕新：精简 GitHub README 介绍并补充实机界面预览图"
+  "assetName": "kkTools-v1.7.2-arm64.dmg",
+  "downloadURL": "https://github.com/intelKANG/kkTools/releases/download/v1.7.2/kkTools-v1.7.2-arm64.dmg",
+  "sha256": "dc2d99e8475d7f78acc1dc65cfe346784a7a87931b3c4038c1f70820961fc364",
+  "sizeBytes": 5075215,
+  "releaseNotes": "## kkTools v1.7.2\n- 安全与更新加固：自动更新强制校验 64 位 SHA-256、GitHub 官方下载白名单与开发者 Team ID 签名，拦截路径穿越并修复取消下载状态卡死；本地 MCP 移除通配 CORS，拦截跨域 Origin 与非回环 Host（403）并限制连接数与批量大小\n- 硬件与数据兜底：温控 sudoers 改用私有临时目录且先通过 visudo 校验再安装，修复高温强冷竞态与 >115°C 保护；SQLite 将 busy_timeout 置于 WAL 之前防静默退化内存库，配置损坏前自动留存备份\n- 模块稳定性与防崩溃：访达模板全面防路径穿越与自覆盖误删；剪贴板改用纯 Swift HTML 剥离并设体积上限；端口终止强校验监听白名单并防 64 位溢出；修复防休眠/权限检测/快捷键多处悬空指针与析构崩溃；拦截未授权 URL Scheme 执行 Shell\n- 性能降耗与精简：贴图独立裁图释放 5K/6K 显存，菜单栏按需轮询与后台采电，剪贴板预览图异步缓存，用机与分屏全面加 AX 超时防主线程卡顿，清理遗留死代码并新增 39 条回归单测（879/879 通过）"
 }

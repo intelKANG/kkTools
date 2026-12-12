@@ -173,14 +173,15 @@ public final class WindowSnapModule: ObservableObject, KKModule {
     /// Policy for restoring `AXEnhancedUserInterface` after `size -> position -> size` updates.
     public var enhancedUIPolicy: WindowSnapEnhancedUIPolicy = .disableEnable
 
-    // Rectangle-style in-memory WindowHistory keyed by CGWindowID (with PID fallback)
+    // Rectangle-style in-memory WindowHistory keyed strictly by CGWindowID (bounded LRU)
     private var restoreRects: [CGWindowID: CGRect] = [:]
     private var lastSnappedRects: [CGWindowID: CGRect] = [:]
-    private var pidRestoreRects: [pid_t: CGRect] = [:]
+    private var historyWindowOrder: [CGWindowID] = []
+    private static let maxHistoryEntries = 100
 
     private static let axEnhancedUserInterfaceAttribute = "AXEnhancedUserInterface" as CFString
     private static let axManualAccessibilityAttribute = "AXManualAccessibility" as CFString
-    private static let axMessagingTimeoutSeconds: Float = 1.5
+    private static let axMessagingTimeoutSeconds: Float = 0.8
 
     public init() {}
 
@@ -195,6 +196,9 @@ public final class WindowSnapModule: ObservableObject, KKModule {
     public func stop() {
         publishOnMain {
             self.isRunning = false
+            self.restoreRects.removeAll()
+            self.lastSnappedRects.removeAll()
+            self.historyWindowOrder.removeAll()
         }
     }
 
@@ -295,19 +299,9 @@ public final class WindowSnapModule: ObservableObject, KKModule {
         }
     }
 
-    public func snapFrontmostWindow(_ action: WindowSnapAction) {
-        snapTargetWindow(action)
-    }
-
     @MainActor
     @discardableResult
     public func snapTargetWindowThrowing(_ action: WindowSnapAction) throws -> CGRect {
-        try performSnapOnMain(action).rect
-    }
-
-    @MainActor
-    @discardableResult
-    public func snapFrontmostWindowThrowing(_ action: WindowSnapAction) throws -> CGRect {
         try performSnapOnMain(action).rect
     }
 
@@ -405,7 +399,9 @@ public final class WindowSnapModule: ObservableObject, KKModule {
             throw KKError("当前窗口处于 macOS 原生全屏空间，无法直接分屏")
         }
 
-        let currentRect = readWindowRect(windowElement) ?? CGRect(x: 100, y: 100, width: 800, height: 600)
+        guard let currentRect = readWindowRect(windowElement) else {
+            throw KKError("无法读取当前窗口的位置与尺寸")
+        }
         let windowID = resolveWindowID(for: windowElement, pid: pid, currentRect: currentRect)
 
         let screens = Self.quartzScreenGeometries()
@@ -414,7 +410,7 @@ public final class WindowSnapModule: ObservableObject, KKModule {
         }
 
         if action == .restore {
-            guard let savedRect = restoreRects[windowID] ?? pidRestoreRects[pid] else {
+            guard let savedRect = restoreRects[windowID] else {
                 throw KKError("当前窗口尚无已记录的分屏前原始尺寸")
             }
             let destIdx = Self.bestScreenIndex(for: savedRect, screens: screens)
@@ -439,9 +435,7 @@ public final class WindowSnapModule: ObservableObject, KKModule {
             restoreRects: &restoreRects,
             lastSnappedRects: &lastSnappedRects
         )
-        if let saved = restoreRects[windowID] {
-            pidRestoreRects[pid] = saved
-        }
+        touchAndPruneWindowHistory(windowID: windowID)
 
         guard let target = Self.targetRect(
             for: action,
@@ -462,8 +456,22 @@ public final class WindowSnapModule: ObservableObject, KKModule {
             destinationVisibleFrame: screens[destIdx].visibleFrame
         )
         lastSnappedRects[windowID] = achieved
+        touchAndPruneWindowHistory(windowID: windowID)
         self.lastActionStatus = "已执行：\(action.title)（\(appName)）"
         return (achieved, appName)
+    }
+
+    @MainActor
+    private func touchAndPruneWindowHistory(windowID: CGWindowID) {
+        if let idx = historyWindowOrder.firstIndex(of: windowID) {
+            historyWindowOrder.remove(at: idx)
+        }
+        historyWindowOrder.append(windowID)
+        while historyWindowOrder.count > Self.maxHistoryEntries {
+            let evicted = historyWindowOrder.removeFirst()
+            restoreRects.removeValue(forKey: evicted)
+            lastSnappedRects.removeValue(forKey: evicted)
+        }
     }
 
     @MainActor
@@ -712,11 +720,13 @@ public final class WindowSnapModule: ObservableObject, KKModule {
     }
 
     private func findUsableWindow(of appElement: AXUIElement) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(appElement, Self.axMessagingTimeoutSeconds)
         for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             var value: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(appElement, attr as CFString, &value)
             if err == .success, let ref = value, CFGetTypeID(ref) == AXUIElementGetTypeID() {
                 let win = unsafeBitCast(ref, to: AXUIElement.self)
+                AXUIElementSetMessagingTimeout(win, Self.axMessagingTimeoutSeconds)
                 if !isWindowMinimized(win) && !isSheetOrSystemDialog(win) {
                     return win
                 }
@@ -727,6 +737,9 @@ public final class WindowSnapModule: ObservableObject, KKModule {
         var windowsRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
            let windows = windowsRef as? [AXUIElement] {
+            for win in windows {
+                AXUIElementSetMessagingTimeout(win, Self.axMessagingTimeoutSeconds)
+            }
             for win in windows {
                 if !isWindowMinimized(win) && !isSheetOrSystemDialog(win) && isStandardWindow(win) {
                     return win
@@ -765,11 +778,13 @@ public final class WindowSnapModule: ObservableObject, KKModule {
     }
 
     private func isWindowFullScreen(_ window: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(window, Self.axMessagingTimeoutSeconds)
         var fsButtonRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(window, kAXFullScreenButtonAttribute as CFString, &fsButtonRef) == .success,
            let ref = fsButtonRef,
            CFGetTypeID(ref) == AXUIElementGetTypeID() {
             let button = unsafeBitCast(ref, to: AXUIElement.self)
+            AXUIElementSetMessagingTimeout(button, Self.axMessagingTimeoutSeconds)
             var subroleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(button, kAXSubroleAttribute as CFString, &subroleRef) == .success,
                let subrole = subroleRef as? String {

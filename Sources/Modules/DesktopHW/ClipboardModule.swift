@@ -3,6 +3,8 @@ import AppKit
 import Carbon
 import CryptoKit
 import Combine
+import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - Notifications
 
@@ -178,6 +180,26 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     private nonisolated static let microsoftObjectLinkType = NSPasteboard.PasteboardType("com.microsoft.ObjectLink")
     private nonisolated static let microsoftLinkSourceType = NSPasteboard.PasteboardType("com.microsoft.Link-Source")
     private nonisolated static let maxRichSidecarBytes = 512 * 1024 // 512 KB cap to keep disk/pasteboard lean
+    private nonisolated static let maxImageIngestBytes = 20 * 1024 * 1024 // 20 MB cap to prevent OOM/freezes
+    private nonisolated static let maxTextIngestBytes = 2 * 1024 * 1024 // 2 MB cap to prevent DB/UI stalls
+    private nonisolated static let maxHTMLParseBytes = 4 * 1024 * 1024 // 4 MB cap for raw HTML/RTF extraction
+
+    private nonisolated static let htmlScriptStyleRegex = try? NSRegularExpression(
+        pattern: "<(script|style)\\b[^>]*>.*?</\\1>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private nonisolated static let htmlCommentRegex = try? NSRegularExpression(
+        pattern: "<!--.*?-->",
+        options: [.dotMatchesLineSeparators]
+    )
+    private nonisolated static let htmlBlockBreakRegex = try? NSRegularExpression(
+        pattern: "<br\\s*/?>|</(?:p|div|li|tr|h[1-6])>",
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let htmlTagRegex = try? NSRegularExpression(
+        pattern: "<[^>]+>",
+        options: [.dotMatchesLineSeparators]
+    )
 
     /// Event flags used by `p0deje/Maccy` (`CGEventFlags.maskCommand | 0x000008` NX_DEVICELCMDKEYMASK),
     /// explicitly stripping residual `.maskShift` / `.maskAlternate` / `.maskControl` from `⌘⇧V`.
@@ -192,6 +214,7 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     private var lastChangeCount: Int = 0
     private var inFlightHandoffChangeCount: Int?
     private let handoffQueue = DispatchQueue(label: "com.kang.kktool.clipboard.handoff", qos: .utility)
+    private let imageEncodeQueue = DispatchQueue(label: "com.kang.kktool.clipboard.image", qos: .utility)
 
     public init(database: Database = .shared, imagesDir: URL? = nil) {
         self.db = database
@@ -203,6 +226,11 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         try? FileManager.default.createDirectory(at: self.imagesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: self.richDir, withIntermediateDirectories: true)
         reloadCache()
+    }
+
+    deinit {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     // MARK: - Lifecycle
@@ -504,8 +532,10 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         let imageExtensions: Set<String> = ["jpeg", "jpg", "png", "heic", "tiff", "tif", "gif", "webp"]
         if let firstURL = rawFileURLs.first,
            imageExtensions.contains(firstURL.pathExtension.lowercased()),
+           let fileSize = (try? firstURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           fileSize > 0, fileSize <= maxImageIngestBytes,
            let fileImgData = try? Data(contentsOf: firstURL),
-           !fileImgData.isEmpty {
+           !fileImgData.isEmpty, fileImgData.count <= maxImageIngestBytes {
             return .image(fileImgData)
         }
 
@@ -526,7 +556,8 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
                 ?? pb.data(forType: .tiff)
                 ?? pb.data(forType: jpegPasteboardType)
                 ?? pb.data(forType: heicPasteboardType),
-               !imgData.isEmpty {
+               !imgData.isEmpty,
+               imgData.count <= maxImageIngestBytes {
                 return .image(imgData)
             }
         }
@@ -597,7 +628,9 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
             if let imageData = pb.data(forType: .png)
                 ?? pb.data(forType: .tiff)
                 ?? pb.data(forType: Self.jpegPasteboardType)
-                ?? pb.data(forType: Self.heicPasteboardType) {
+                ?? pb.data(forType: Self.heicPasteboardType),
+               !imageData.isEmpty,
+               imageData.count <= Self.maxImageIngestBytes {
                 ingestExtractedPayload(.image(imageData), sourceApp: sourceApp, maxItems: maxItems)
                 return
             }
@@ -614,20 +647,58 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     }
 
     private nonisolated static func resolvePlainText(plain: String?, rtfData: Data?, htmlData: Data?) -> String? {
-        if let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return plain
+        if let plain {
+            guard plain.utf8.count <= maxTextIngestBytes else { return nil }
+            if !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return plain
+            }
         }
         if let rtfData,
+           rtfData.count <= maxHTMLParseBytes,
            let attr = NSAttributedString(rtf: rtfData, documentAttributes: nil),
+           attr.string.utf8.count <= maxTextIngestBytes,
            !attr.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return attr.string
         }
         if let htmlData,
-           let attr = NSAttributedString(html: htmlData, documentAttributes: nil),
-           !attr.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return attr.string
+           let stripped = stripHTMLToPlainText(htmlData),
+           stripped.utf8.count <= maxTextIngestBytes,
+           !stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return stripped
         }
         return nil
+    }
+
+    /// Pure-Swift, zero-network HTML-to-plain-text stripper (thread-safe off `@MainActor`, avoids WebKit SSRF/deadlocks).
+    public nonisolated static func stripHTMLToPlainText(_ htmlData: Data) -> String? {
+        guard !htmlData.isEmpty, htmlData.count <= maxHTMLParseBytes else { return nil }
+        guard var text = String(data: htmlData, encoding: .utf8)
+            ?? String(data: htmlData, encoding: .utf16)
+            ?? String(data: htmlData, encoding: .isoLatin1) else {
+            return nil
+        }
+
+        func replacing(_ regex: NSRegularExpression?, in input: String, with template: String) -> String {
+            guard let regex else { return input }
+            let range = NSRange(input.startIndex..<input.endIndex, in: input)
+            return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: template)
+        }
+
+        text = replacing(htmlScriptStyleRegex, in: text, with: "")
+        text = replacing(htmlCommentRegex, in: text, with: "")
+        text = replacing(htmlBlockBreakRegex, in: text, with: "\n")
+        text = replacing(htmlTagRegex, in: text, with: "")
+
+        // Decode common HTML entities (&amp; last to avoid double-decoding)
+        text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+        text = text.replacingOccurrences(of: "&lt;", with: "<")
+        text = text.replacingOccurrences(of: "&gt;", with: ">")
+        text = text.replacingOccurrences(of: "&quot;", with: "\"")
+        text = text.replacingOccurrences(of: "&#39;", with: "'")
+        text = text.replacingOccurrences(of: "&apos;", with: "'")
+        text = text.replacingOccurrences(of: "&amp;", with: "&")
+
+        return text
     }
 
     private func ingestExtractedPayload(_ payload: ExtractedPasteboardPayload, sourceApp: String, maxItems: Int) {
@@ -649,25 +720,38 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
             )
 
         case .image(let imageData):
-            guard let saved = saveCompressedImage(from: imageData) else { return }
-            let hash = Self.sha256Data(saved.pngData)
-            let desc = "图片 \(saved.width)×\(saved.height)"
-            _ = recordItem(
-                contentType: .image,
-                textContent: desc,
-                imagePath: saved.imagePath,
-                filePathsJSON: nil,
-                sourceApp: sourceApp,
-                hash: hash,
-                maxItems: maxItems,
-                cleanupDuplicateImagePath: saved.imagePath
-            )
+            guard !imageData.isEmpty, imageData.count <= Self.maxImageIngestBytes else { return }
+            let targetDir = imagesDir
+            imageEncodeQueue.async { [weak self] in
+                guard let saved = Self.saveCompressedImage(from: imageData, into: targetDir) else { return }
+                let hash = Self.sha256Data(saved.pngData)
+                let desc = "图片 \(saved.width)×\(saved.height)"
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        Self.removeImageAndThumbFiles(at: saved.imagePath)
+                        return
+                    }
+                    let recorded = self.recordItem(
+                        contentType: .image,
+                        textContent: desc,
+                        imagePath: saved.imagePath,
+                        filePathsJSON: nil,
+                        sourceApp: sourceApp,
+                        hash: hash,
+                        maxItems: maxItems,
+                        cleanupDuplicateImagePath: saved.imagePath
+                    )
+                    if recorded == nil {
+                        self.removeImageAndThumb(at: saved.imagePath)
+                    }
+                }
+            }
 
         case .text(let plain, let rtfData, let htmlData):
-            guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard plain.utf8.count <= Self.maxTextIngestBytes,
+                  !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             let hash = Self.sha256("text:\(plain)")
-            saveRichSidecars(forHash: hash, rtfData: rtfData, htmlData: htmlData)
-            _ = recordItem(
+            if recordItem(
                 contentType: .text,
                 textContent: plain,
                 imagePath: nil,
@@ -675,7 +759,9 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
                 sourceApp: sourceApp,
                 hash: hash,
                 maxItems: maxItems
-            )
+            ) != nil {
+                saveRichSidecars(forHash: hash, rtfData: rtfData, htmlData: htmlData)
+            }
         }
     }
 
@@ -915,7 +1001,9 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         let finalTitle = (normalizedTitle?.isEmpty ?? true) ? nil : normalizedTitle
         let newHash = Self.sha256("text:\(text)")
         let now = Date().timeIntervalSince1970
-        let oldHash = fetchItem(id: id)?.hash
+        let existingItem = fetchItem(id: id)
+        let oldHash = existingItem?.hash
+        let oldImagePath = existingItem?.imagePath
 
         do {
             try db.inTransaction {
@@ -934,6 +1022,8 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
                     UPDATE clipboard_items
                     SET content_type = 'text',
                         text_content = ?,
+                        image_path = NULL,
+                        file_paths = NULL,
                         snippet_title = ?,
                         hash = ?,
                         created_ts = ?,
@@ -942,6 +1032,9 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
                     """,
                     params: [text, finalTitle, newHash, now, id]
                 )
+            }
+            if let oldImagePath {
+                removeImageAndThumb(at: oldImagePath)
             }
             if let oldHash, oldHash != newHash {
                 removeRichSidecars(forHash: oldHash)
@@ -1250,9 +1343,28 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         try? fm.removeItem(at: richDir.appendingPathComponent("\(hash).html"))
     }
 
-    private func saveCompressedImage(from rawData: Data) -> (imagePath: String, pngData: Data, width: Int, height: Int)? {
-        guard let rep = NSBitmapImageRep(data: rawData) else { return nil }
-        guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
+    private struct SavedClipboardImage: Sendable {
+        let imagePath: String
+        let pngData: Data
+        let width: Int
+        let height: Int
+    }
+
+    private nonisolated static func saveCompressedImage(from rawData: Data, into imagesDir: URL) -> SavedClipboardImage? {
+        guard let source = CGImageSourceCreateWithData(rawData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+
+        let pngBuffer = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(pngBuffer, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            return nil
+        }
+        let pngData = pngBuffer as Data
 
         try? FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
         let uuid = UUID().uuidString.lowercased()
@@ -1261,58 +1373,50 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
 
         do {
             try pngData.write(to: imgURL, options: .atomic)
-            if let thumbData = makeThumbnailPNG(from: rep, maxDimension: 240) {
+            if let thumbData = makeThumbnailPNG(from: source, maxDimension: 240) {
                 try? thumbData.write(to: thumbURL, options: .atomic)
             }
-            return (imgURL.path, pngData, rep.pixelsWide, rep.pixelsHigh)
+            return SavedClipboardImage(
+                imagePath: imgURL.path,
+                pngData: pngData,
+                width: cgImage.width,
+                height: cgImage.height
+            )
         } catch {
             return nil
         }
     }
 
-    private func makeThumbnailPNG(from rep: NSBitmapImageRep, maxDimension: CGFloat) -> Data? {
-        let origW = CGFloat(rep.pixelsWide)
-        let origH = CGFloat(rep.pixelsHigh)
-        guard origW > 0, origH > 0 else { return nil }
-
-        let scale = min(1.0, min(maxDimension / origW, maxDimension / origH))
-        let targetW = max(1, Int(round(origW * scale)))
-        let targetH = max(1, Int(round(origH * scale)))
-
-        guard let thumbRep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: targetW,
-            pixelsHigh: targetH,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else { return nil }
-
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: thumbRep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        let img = NSImage(size: NSSize(width: origW, height: origH))
-        img.addRepresentation(rep)
-        img.draw(
-            in: NSRect(x: 0, y: 0, width: targetW, height: targetH),
-            from: NSRect(x: 0, y: 0, width: origW, height: origH),
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-        return thumbRep.representation(using: .png, properties: [:])
+    private nonisolated static func makeThumbnailPNG(from source: CGImageSource, maxDimension: Int) -> Data? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxDimension)
+        ]
+        guard let thumbCG = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let thumbBuffer = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(thumbBuffer, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, thumbCG, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            return nil
+        }
+        return thumbBuffer as Data
     }
 
-    private func removeImageAndThumb(at path: String) {
+    private nonisolated static func removeImageAndThumbFiles(at path: String) {
         let url = URL(fileURLWithPath: path)
         let base = url.deletingPathExtension().lastPathComponent
         let thumb = url.deletingLastPathComponent().appendingPathComponent("\(base)_thumb.png")
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: thumb)
+    }
+
+    private func removeImageAndThumb(at path: String) {
+        Self.removeImageAndThumbFiles(at: path)
     }
 
     private func parseRow(_ row: SQLRow) -> ClipboardItem? {

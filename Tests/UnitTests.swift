@@ -106,6 +106,9 @@ struct KKToolUnitTests {
         testWave8StandLockRepeatedControlsAndBreakCycles(tempRoot: tempRoot)
         testWave8MenuBarStandLockPomodoroModeSwitching(tempRoot: tempRoot)
 
+        // Wave 9 Security & Reliability Audit Hardening Regressions
+        testWave9AuditHardeningRegressions(tempRoot: tempRoot)
+
         print("=== Summary: \(passedCount) passed, \(failedMessages.count) failed ===")
         if !failedMessages.isEmpty {
             exit(1)
@@ -2573,13 +2576,13 @@ struct KKToolUnitTests {
         if let data = try? JSONSerialization.data(withJSONObject: cfg) {
             try? data.write(to: cfgURL)
         }
-        // Flat quick actions (collapseQuickActions = false) so we inspect top-level items directly
+        // Flat quick actions (quickActionsInSubmenu = false) so we inspect top-level items directly
         let prefs: [String: Any] = [
-            "collapseQuickActions": false,
+            "quickActionsInSubmenu": false,
             "showOpenTerminal": true,
             "showOpenEditor": true,
             "showCopyPath": true,
-            "showCopyFileName": true,
+            "showCopyName": true,
             "showToggleHidden": true
         ]
         if let data = try? JSONSerialization.data(withJSONObject: prefs) {
@@ -3654,6 +3657,304 @@ struct KKToolUnitTests {
             mod.resetPomodoroCycle()
             expectEqual(mod.pomodoroPhase, .focus, "Pomodoro reset returns to focus")
             expectEqual(mod.pomodoroRunState, .idle, "Pomodoro reset returns to idle")
+        }
+    }
+
+    // 36. Wave 9 — Security & Reliability Audit Hardening Regressions
+    static func testWave9AuditHardeningRegressions(tempRoot: URL) {
+        // 1) AppUpdater: rejects empty/invalid sha256, rejects non-GitHub downloadURL, sanitizes traversal assetName, cancel resets state
+        let validHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let validURL = "https://github.com/intelKANG/kkTools/releases/download/v1.9.0/kkTools-v1.9.0-arm64.dmg"
+
+        let emptyShaManifest = """
+        {"version":"1.9.0","build":190,"tag":"v1.9.0","publishedAt":"","minMacOS":"14.0","assetName":"kkTools.dmg","downloadURL":"\(validURL)","sha256":"","sizeBytes":100,"releaseNotes":""}
+        """
+        expect(AppUpdater.parseManifestData(Data(emptyShaManifest.utf8), isGitHubAPI: false) == nil, "AppUpdater rejects manifest with empty sha256")
+
+        let invalidShaManifest = """
+        {"version":"1.9.0","build":190,"tag":"v1.9.0","publishedAt":"","minMacOS":"14.0","assetName":"kkTools.dmg","downloadURL":"\(validURL)","sha256":"not-a-valid-sha256","sizeBytes":100,"releaseNotes":""}
+        """
+        expect(AppUpdater.parseManifestData(Data(invalidShaManifest.utf8), isGitHubAPI: false) == nil, "AppUpdater rejects manifest with invalid sha256")
+
+        let evilURLManifest = """
+        {"version":"1.9.0","build":190,"tag":"v1.9.0","publishedAt":"","minMacOS":"14.0","assetName":"kkTools.dmg","downloadURL":"https://evil.example/kkTools.dmg","sha256":"\(validHash)","sizeBytes":100,"releaseNotes":""}
+        """
+        expect(AppUpdater.parseManifestData(Data(evilURLManifest.utf8), isGitHubAPI: false) == nil, "AppUpdater rejects manifest with non-GitHub downloadURL")
+        expect(!AppUpdater.isAllowedDownloadURL("https://github.com/other/repo/releases/download/v1.0/app.dmg"), "AppUpdater rejects other GitHub repo URL")
+        expect(!AppUpdater.isAllowedDownloadURL("http://github.com/intelKANG/kkTools/releases/download/v1.0/app.dmg"), "AppUpdater rejects non-HTTPS GitHub URL")
+        expect(AppUpdater.isAllowedDownloadURL(validURL), "AppUpdater accepts official HTTPS GitHub release URL")
+
+        let traversalURL = URL(string: "https://github.com/intelKANG/kkTools/releases/download/v1.9.0/..%2F..%2Fevil.dmg")!
+        expectEqual(AppUpdater.validatedArchiveFilename(for: traversalURL), "update.dmg", "AppUpdater maps archive filename to fixed update.dmg ignoring traversal")
+        expect(AppUpdater.validatedArchiveFilename(for: URL(string: "https://github.com/intelKANG/kkTools/releases/download/v1.9.0/payload.sh")!) == nil, "AppUpdater rejects non-dmg/zip archive extension")
+
+        MainActor.assumeIsolated {
+            let updater = AppUpdater()
+            updater.checkForUpdates(manual: true)
+            updater.handleAutoUpdateToggleChanged(enabled: false)
+            if case .idle = updater.state {
+                expect(true, "AppUpdater cancel via handleAutoUpdateToggleChanged(false) resets state cleanly to .idle")
+            } else {
+                expect(false, "AppUpdater cancel should reset state to .idle, got \(updater.state)")
+            }
+        }
+
+        // 2) MCPServer: rejects Origin (403) & non-loopback Host (403), no wildcard CORS, rejects oversized JSON-RPC batch (> 64)
+        let originReq = MCPServer.HTTPRequest(
+            method: "POST",
+            path: "/mcp",
+            queryItems: [:],
+            headers: ["host": "127.0.0.1:18220", "origin": "https://evil.example"],
+            body: Data()
+        )
+        expectEqual(MCPServer.validateRequestOriginAndHost(originReq)?.status, "403 Forbidden", "MCPServer rejects Origin header with 403 Forbidden")
+
+        let badHostReq = MCPServer.HTTPRequest(
+            method: "GET",
+            path: "/health",
+            queryItems: [:],
+            headers: ["host": "evil.example:18220"],
+            body: Data()
+        )
+        expectEqual(MCPServer.validateRequestOriginAndHost(badHostReq)?.status, "403 Forbidden", "MCPServer rejects non-loopback Host header with 403 Forbidden")
+
+        let goodReq = MCPServer.HTTPRequest(
+            method: "GET",
+            path: "/health",
+            queryItems: [:],
+            headers: ["host": "127.0.0.1:18220"],
+            body: Data()
+        )
+        expect(MCPServer.validateRequestOriginAndHost(goodReq) == nil, "MCPServer allows loopback Host with no Origin")
+        expect(MCPServer.isAllowedLoopbackHost("localhost:18220") && MCPServer.isAllowedLoopbackHost("[::1]:18220"), "MCPServer allows localhost and [::1]")
+        expect(!MCPServer.isAllowedLoopbackHost("192.168.1.50:18220"), "MCPServer rejects LAN IP Host")
+
+        func sendRawLoopbackHTTP(port: UInt16, rawRequest: String) -> String {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return "" }
+            defer { Darwin.close(fd) }
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+            let connected = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard connected == 0 else { return "" }
+
+            let reqBytes = Array(rawRequest.utf8)
+            _ = reqBytes.withUnsafeBytes { ptr in
+                Darwin.send(fd, ptr.baseAddress, ptr.count, 0)
+            }
+            var responseData = Data()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                if n > 0 {
+                    responseData.append(buf, count: n)
+                } else {
+                    break
+                }
+            }
+            return String(data: responseData, encoding: .utf8) ?? ""
+        }
+
+        let testPort: UInt16 = 18297
+        let liveMCP = MainActor.assumeIsolated { () -> MCPServer in
+            let srv = MCPServer()
+            srv.start(port: Int(testPort))
+            return srv
+        }
+        defer {
+            MainActor.assumeIsolated { liveMCP.stop() }
+        }
+        Thread.sleep(forTimeInterval: 0.15)
+
+        let healthResp = sendRawLoopbackHTTP(
+            port: testPort,
+            rawRequest: "GET /health HTTP/1.1\r\nHost: 127.0.0.1:\(testPort)\r\nConnection: close\r\n\r\n"
+        )
+        expect(healthResp.contains("200 OK"), "Live MCPServer /health returns 200 OK")
+        expect(!healthResp.lowercased().contains("access-control-allow-origin"), "Live MCPServer omits wildcard Access-Control-Allow-Origin header")
+
+        let originResp = sendRawLoopbackHTTP(
+            port: testPort,
+            rawRequest: "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(testPort)\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+        )
+        expect(originResp.contains("403 Forbidden"), "Live MCPServer rejects Origin header over HTTP with 403 Forbidden")
+
+        let badHostResp = sendRawLoopbackHTTP(
+            port: testPort,
+            rawRequest: "GET /health HTTP/1.1\r\nHost: evil.example:\(testPort)\r\nConnection: close\r\n\r\n"
+        )
+        expect(badHostResp.contains("403 Forbidden"), "Live MCPServer rejects non-loopback Host header over HTTP with 403 Forbidden")
+
+        let oversizedItems = Array(repeating: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, count: MCPServer.maxBatchSize + 1)
+        let oversizedBody = "[\(oversizedItems.joined(separator: ","))]"
+        let batchResp = sendRawLoopbackHTTP(
+            port: testPort,
+            rawRequest: "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(testPort)\r\nContent-Type: application/json\r\nContent-Length: \(oversizedBody.utf8.count)\r\nConnection: close\r\n\r\n\(oversizedBody)"
+        )
+        expect(batchResp.contains("400 Bad Request") && batchResp.contains("exceeds limit"), "Live MCPServer rejects oversized JSON-RPC batch (> \(MCPServer.maxBatchSize))")
+
+        // 3) FinderActionsModule & ModuleRegistry: traversal rejection, self-overwrite preservation, disabled module URL blocking
+        MainActor.assumeIsolated {
+            let prevTemplatesDir = SettingsStore.shared.customTemplatesDir
+            let secTemplatesDir = tempRoot.appendingPathComponent("finder_sec_templates", isDirectory: true)
+            let secWorkDir = tempRoot.appendingPathComponent("finder_sec_work", isDirectory: true)
+            try? FileManager.default.createDirectory(at: secTemplatesDir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: secWorkDir, withIntermediateDirectories: true)
+            SettingsStore.shared.customTemplatesDir = secTemplatesDir.path
+            defer { SettingsStore.shared.customTemplatesDir = prevTemplatesDir }
+
+            let finderMod = FinderActionsModule()
+            var templateTraversalBlocked = false
+            do {
+                _ = try finderMod.createNewFile(in: secWorkDir.path, template: "../outside.txt", revealInFinder: false)
+            } catch {
+                templateTraversalBlocked = true
+            }
+            expect(templateTraversalBlocked, "FinderActionsModule.createNewFile rejects ../ traversal in template")
+
+            var customFilenameTraversalBlocked = false
+            do {
+                _ = try finderMod.createNewFile(in: secWorkDir.path, template: "Text.txt", customFilename: "../escape.txt", revealInFinder: false)
+            } catch {
+                customFilenameTraversalBlocked = true
+            }
+            expect(customFilenameTraversalBlocked, "FinderActionsModule.createNewFile rejects ../ traversal in customFilename")
+
+            var deleteTraversalBlocked = false
+            do {
+                try finderMod.deleteTemplate(named: "../outside.txt")
+            } catch {
+                deleteTraversalBlocked = true
+            }
+            expect(deleteTraversalBlocked, "FinderActionsModule.deleteTemplate rejects ../ traversal")
+
+            let selfFile = secTemplatesDir.appendingPathComponent("SelfKeep.txt")
+            try? "keep-me-intact".write(to: selfFile, atomically: true, encoding: .utf8)
+            do {
+                try finderMod.addCustomTemplate(from: selfFile)
+                let stillThere = (try? String(contentsOf: selfFile, encoding: .utf8)) == "keep-me-intact"
+                expect(stillThere, "FinderActionsModule.addCustomTemplate self-overwrite preserves existing file intact")
+            } catch {
+                expect(false, "FinderActionsModule.addCustomTemplate self-overwrite threw unexpected error: \(error)")
+            }
+
+            // ModuleRegistry.handleURL blocks disabled modules
+            let regCfgURL = tempRoot.appendingPathComponent("reg_disabled_settings.json")
+            let regFinderURL = tempRoot.appendingPathComponent("reg_disabled_finder.json")
+            let regStore = SettingsStore(configURL: regCfgURL, finderMirrorURL: regFinderURL)
+            regStore.mcpEnabled = false
+            regStore.enabledModules.remove(KKModuleID.menubarHider)
+            let reg = ModuleRegistry(settings: regStore, hotkeyManager: HotkeyManager(), mcpServer: MCPServer())
+            let hider = MenuBarHiderModule(storageDirectory: tempRoot.appendingPathComponent("reg_hider", isDirectory: true))
+            hider.bypassSystemStatusBarForTesting = true
+            reg.register(hider)
+            let handledDisabled = reg.handleURL(URL(string: "kktools://menubar-hider/collapse")!)
+            expect(!handledDisabled, "ModuleRegistry.handleURL blocks disabled module")
+            expect(!hider.isRunning, "ModuleRegistry.handleURL does not auto-start disabled module")
+        }
+
+        // 4) Database: empty Data() binds as non-null empty blob, string with \0 preserves full length
+        do {
+            let db = try Database(path: tempRoot.appendingPathComponent("wave9_db.sqlite").path)
+            try db.executeRaw("CREATE TABLE kv_sec (id INTEGER PRIMARY KEY, b BLOB, s TEXT);")
+            let embeddedNul = "abc\0def"
+            _ = try db.execute("INSERT INTO kv_sec (id, b, s) VALUES (?, ?, ?);", params: [1, Data(), embeddedNul])
+            if let row = try db.queryOne("SELECT typeof(b) AS bt, length(b) AS bl, b, length(CAST(s AS BLOB)) AS sl, s FROM kv_sec WHERE id = 1;") {
+                expectEqual(row.string("bt"), "blob", "Database binds empty Data() as non-null SQLite blob")
+                expectEqual(row.int("bl"), 0, "Database empty Data() blob has length 0")
+                expectEqual(row.data("b"), Data(), "Database reads back empty Data() as non-nil empty Data")
+                expectEqual(row.int("sl"), 7, "Database preserves full UTF-8 byte length across embedded NUL")
+                expectEqual(row.string("s"), embeddedNul, "Database round-trips string containing embedded NUL intact")
+            } else {
+                expect(false, "Database queryOne returned nil for wave9_db test row")
+            }
+        } catch {
+            expect(false, "Database Wave 9 test threw error: \(error)")
+        }
+
+        // 5) HotkeyManager: out-of-range keyCode > UInt16.max does not crash
+        let overKeyName = HotkeyManager.keyName(for: UInt32(UInt16.max) + 1)
+        let maxKeyFormatted = HotkeyManager.format(keyCode: UInt32.max, modifiers: KKModifiers.command)
+        expect(!overKeyName.isEmpty, "HotkeyManager.keyName handles keyCode > UInt16.max without crash (\(overKeyName))")
+        expect(!maxKeyFormatted.isEmpty, "HotkeyManager.format handles UInt32.max keyCode without crash (\(maxKeyFormatted))")
+
+        // 6) NetPortsModule: port_kill rejects out-of-range 64-bit PID and refuses non-listening PID
+        MainActor.assumeIsolated {
+            let netMod = NetPortsModule()
+            if let killTool = netMod.mcpTools.first(where: { $0.name == "port_kill" }) {
+                var done1 = false
+                var outOfRangeCode: Int?
+                Task { @MainActor in
+                    do {
+                        _ = try await killTool.handler(["pid": Int(Int32.max) + 100])
+                    } catch let err as KKError {
+                        outOfRangeCode = err.code
+                    } catch {
+                        outOfRangeCode = -1
+                    }
+                    done1 = true
+                }
+                let deadline1 = Date().addingTimeInterval(5.0)
+                while !done1 && Date() < deadline1 {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                }
+                expectEqual(outOfRangeCode, -32602, "NetPortsModule port_kill rejects out-of-range 64-bit PID with -32602")
+
+                var done2 = false
+                var refusedNonListening = false
+                Task { @MainActor in
+                    do {
+                        _ = try await killTool.handler(["pid": 999_999])
+                    } catch {
+                        refusedNonListening = true
+                    }
+                    done2 = true
+                }
+                let deadline2 = Date().addingTimeInterval(8.0)
+                while !done2 && Date() < deadline2 {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                }
+                expect(refusedNonListening, "NetPortsModule port_kill refuses non-listening PID")
+            } else {
+                expect(false, "NetPortsModule missing port_kill MCP tool")
+            }
+        }
+
+        // 7) HUDToast: rapid back-to-back show() during fade-out does not kill the new toast
+        MainActor.assumeIsolated {
+            _ = NSApplication.shared
+            HUDToast.shared.show("Toast 1", duration: 5.0)
+            HUDToast.shared.dismiss() // begins 0.18s fade-out animation
+            HUDToast.shared.show("Toast 2", duration: 5.0) // supersedes fade-out
+            RunLoop.main.run(until: Date().addingTimeInterval(0.32))
+            expect(HUDToast.shared.isVisible, "HUDToast rapid show() during fade-out keeps new toast visible")
+            HUDToast.shared.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.28))
+        }
+
+        // 8) AppDelegate: resolveNavigationRoute maps short tab=menubar / tab=mcp / tab=hotkeys
+        MainActor.assumeIsolated {
+            let rMenuBar = AppDelegate.resolveNavigationRoute(tabRaw: "menubar", subtabRaw: nil)
+            expectEqual(rMenuBar.section, .menubarHider, "AppDelegate.resolveNavigationRoute maps tab=menubar -> .menubarHider")
+
+            let rMCP = AppDelegate.resolveNavigationRoute(tabRaw: "mcp", subtabRaw: nil)
+            expectEqual(rMCP.section, .aiMCP, "AppDelegate.resolveNavigationRoute maps tab=mcp -> .aiMCP")
+
+            let rHotkeys = AppDelegate.resolveNavigationRoute(tabRaw: "hotkeys", subtabRaw: nil)
+            expectEqual(rHotkeys.section, .quickShortcuts, "AppDelegate.resolveNavigationRoute maps tab=hotkeys -> .quickShortcuts")
+            expectEqual(rHotkeys.quickShortcutsTab, .globalHotkeys, "AppDelegate.resolveNavigationRoute maps tab=hotkeys -> .globalHotkeys subtab")
         }
     }
 }

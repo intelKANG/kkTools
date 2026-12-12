@@ -99,7 +99,6 @@ public final class AppFocusTracker {
         }
         // rawValue (1 << 1) == .activateIgnoringOtherApps without triggering macOS 14 deprecation warning under -warnings-as-errors
         let forceOptions = NSApplication.ActivationOptions(rawValue: 1 << 1)
-        _ = app.activate(options: forceOptions)
-        return true
+        return app.activate(options: forceOptions)
     }
 }

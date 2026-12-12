@@ -421,7 +421,10 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
         didSet {
             guard !suppressConfigSideEffects, config != oldValue else { return }
             saveConfig()
-            reconcileAutoRotateSchedule()
+            if config.autoRotateEnabled != oldValue.autoRotateEnabled
+                || config.rotateInterval != oldValue.rotateInterval {
+                reconcileAutoRotateSchedule()
+            }
         }
     }
     @Published public private(set) var screens: [WallpaperScreenInfo] = []
@@ -437,6 +440,30 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
     private nonisolated static let bingArchivePage2Endpoint = URL(string: "https://www.bing.com/HPImageArchive.aspx?format=js&idx=8&n=8&mkt=zh-CN")!
     private nonisolated static let hudNotificationName = Notification.Name("com.kang.kktool.ui.showHUD")
 
+    private final class ThumbPruneCoordinator: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "com.kang.kktool.wallpaper.thumbprune", qos: .utility)
+        private var writesSinceLastPrune: Int = 0
+        private var lastPruneUptime: TimeInterval = 0
+
+        func recordWriteAndPruneIfNeeded(
+            thumbDir: URL,
+            maxBytes: Int64,
+            prune: @escaping @Sendable (URL, Int64) -> Void
+        ) {
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.writesSinceLastPrune += 1
+                let now = ProcessInfo.processInfo.systemUptime
+                let shouldPrune = (self.writesSinceLastPrune >= 20) || (now - self.lastPruneUptime >= 30.0)
+                guard shouldPrune else { return }
+                self.writesSinceLastPrune = 0
+                self.lastPruneUptime = now
+                prune(thumbDir, maxBytes)
+            }
+        }
+    }
+
+    private nonisolated static let thumbPruneCoordinator = ThumbPruneCoordinator()
     private nonisolated static let maxCachedWallpapers = 30
     private nonisolated static let maxThumbCacheBytes: Int64 = 80 * 1024 * 1024 // 80 MB
     private nonisolated static let maxRecentIds = 50
@@ -502,6 +529,20 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
 
         ensureDirectoriesExist()
         refreshScreens()
+    }
+
+    deinit {
+        loadTask?.cancel()
+        loadMoreTask?.cancel()
+        wakeDelayTask?.cancel()
+        autoRotateTimer?.cancel()
+        if let obs = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        session.invalidateAndCancel()
     }
 
     // MARK: - KKModule Lifecycle
@@ -2189,10 +2230,15 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
                 throw KKError("JPEG 壁纸转码写入失败")
             }
 
-            if fm.fileExists(atPath: targetURL.path) {
-                try? fm.removeItem(at: targetURL)
+            do {
+                _ = try fm.replaceItemAt(targetURL, withItemAt: tmpURL)
+            } catch {
+                if fm.fileExists(atPath: tmpURL.path) {
+                    try fm.moveItem(at: tmpURL, to: targetURL)
+                } else {
+                    throw error
+                }
             }
-            try fm.moveItem(at: tmpURL, to: targetURL)
             return targetURL
         }.value
     }
@@ -2258,7 +2304,13 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
             }.value
         } else if let urlStr = (item.isVertical && item.source == "paper" ? (item.fullURL ?? item.thumbURL) : (item.thumbURL ?? item.fullURL)),
                   let url = URL(string: urlStr) {
-            rawData = try? await session.data(from: url).0
+            if let (data, response) = try? await session.data(from: url),
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) {
+                rawData = data
+            } else {
+                rawData = nil
+            }
         } else {
             rawData = nil
         }
@@ -2290,8 +2342,9 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
 
         let fm = FileManager.default
         try? fm.createDirectory(at: thumbDir, withIntermediateDirectories: true)
+        let tmpURL = thumbDir.appendingPathComponent(".\(diskURL.lastPathComponent).tmp-\(UUID().uuidString)")
         if let dest = CGImageDestinationCreateWithURL(
-            diskURL as CFURL,
+            tmpURL as CFURL,
             UTType.jpeg.identifier as CFString,
             1,
             nil
@@ -2300,8 +2353,24 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
                 kCGImageDestinationLossyCompressionQuality: 0.82
             ]
             CGImageDestinationAddImage(dest, cgThumb, saveOpts as CFDictionary)
-            _ = CGImageDestinationFinalize(dest)
-            pruneThumbCacheIfNeeded(thumbDir: thumbDir, maxBytes: maxThumbCacheBytes)
+            if CGImageDestinationFinalize(dest) {
+                do {
+                    _ = try fm.replaceItemAt(diskURL, withItemAt: tmpURL)
+                } catch {
+                    if fm.fileExists(atPath: tmpURL.path) {
+                        try? fm.moveItem(at: tmpURL, to: diskURL)
+                    }
+                    try? fm.removeItem(at: tmpURL)
+                }
+                thumbPruneCoordinator.recordWriteAndPruneIfNeeded(
+                    thumbDir: thumbDir,
+                    maxBytes: maxThumbCacheBytes
+                ) { dir, budget in
+                    pruneThumbCacheIfNeeded(thumbDir: dir, maxBytes: budget)
+                }
+            } else {
+                try? fm.removeItem(at: tmpURL)
+            }
         }
 
         return NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))

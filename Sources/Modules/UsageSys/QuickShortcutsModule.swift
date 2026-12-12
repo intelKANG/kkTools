@@ -246,9 +246,43 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
     @Published public private(set) var isLeaderOverlayVisible: Bool = false
     @Published public private(set) var lastTriggeredSummary: String?
 
+    private final class ActiveProcessRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active: [ObjectIdentifier: Process] = [:]
+
+        func register(_ proc: Process) {
+            lock.lock()
+            active[ObjectIdentifier(proc)] = proc
+            lock.unlock()
+        }
+
+        func unregister(_ proc: Process) {
+            lock.lock()
+            active.removeValue(forKey: ObjectIdentifier(proc))
+            lock.unlock()
+        }
+
+        func terminateAll() {
+            lock.lock()
+            let procs = Array(active.values)
+            active.removeAll()
+            lock.unlock()
+            for proc in procs where proc.isRunning {
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                    if proc.isRunning && pid > 0 {
+                        _ = Darwin.kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+    }
+
     private let configFileURL: URL
     private var overlayController: LeaderKeyOverlayController?
     private var isBootstrapping: Bool = true
+    private let activeProcessRegistry = ActiveProcessRegistry()
 
     /// Testing seam: when non-nil, intercepts action execution instead of launching apps/commands.
     public var executionInterceptorForTesting: ((_ kind: ShortcutActionKind, _ value: String, _ toggleHide: Bool) -> Void)?
@@ -280,6 +314,7 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
 
     public func stop() {
         hideLeaderOverlay()
+        activeProcessRegistry.terminateAll()
         isRunning = false
     }
 
@@ -433,18 +468,52 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
                 let keys = Self.parseKeySequence(seq)
                 if let node = resolveLeaderSequence(keys) {
                     if node.isGroup {
-                        executeLeaderGroup(node)
-                    } else {
+                        executeLeaderGroupFromURL(node)
+                    } else if Self.isAllowedForURLTrigger(node.actionKind) {
                         execute(leaderNode: node)
+                    } else {
+                        postHUD("安全限制：URL 禁止直接触发命令或快捷指令「\(node.resolvedTitle)」", style: "warning")
                     }
                 }
             } else if let name = comps?.queryItems?.first(where: { $0.name == "name" })?.value,
                       let item = directShortcuts.first(where: { $0.resolvedTitle.caseInsensitiveCompare(name) == .orderedSame }) {
-                execute(directItem: item)
+                if Self.isAllowedForURLTrigger(item.actionKind) {
+                    execute(directItem: item)
+                } else {
+                    postHUD("安全限制：URL 禁止直接触发命令或快捷指令「\(item.resolvedTitle)」", style: "warning")
+                }
             }
             return true
         }
         return false
+    }
+
+    private static func isAllowedForURLTrigger(_ kind: ShortcutActionKind) -> Bool {
+        switch kind {
+        case .application, .url, .folder:
+            return true
+        case .command, .shortcut:
+            return false
+        }
+    }
+
+    private func executeLeaderGroupFromURL(_ group: LeaderNode) {
+        var blockedCount = 0
+        func walk(_ node: LeaderNode) {
+            for child in node.children {
+                if child.isGroup {
+                    walk(child)
+                } else if Self.isAllowedForURLTrigger(child.actionKind) {
+                    execute(leaderNode: child)
+                } else {
+                    blockedCount += 1
+                }
+            }
+        }
+        walk(group)
+        if blockedCount > 0 {
+            postHUD("安全限制：已拦截 \(blockedCount) 个命令/快捷指令动作", style: "warning")
+        }
     }
 
     public func summaryDictionary() -> [String: Any] {
@@ -657,15 +726,20 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
         return try encoder.encode(upstream)
     }
 
+    private static let maxImportDepth = 16
+    private static let maxImportNodes = 500
+
     public func importLeaderKeyJSON(_ data: Data) throws -> Int {
         let decoded = try JSONDecoder().decode(UpstreamLeaderNode.self, from: data)
-        let importedRoot = Self.fromUpstreamNode(decoded, isRoot: true)
+        var nodeCount = 0
+        let importedRoot = try Self.fromUpstreamNode(decoded, isRoot: true, depth: 0, nodeCount: &nodeCount)
         guard !importedRoot.children.isEmpty else {
             throw KKError("导入的 LeaderKey 配置为空")
         }
+        let leafCount = Self.flattenLeaderSequences(from: importedRoot).count
         leaderRoot = importedRoot
         persistAndRefresh()
-        return Self.flattenLeaderSequences(from: importedRoot).count
+        return leafCount
     }
 
     private static func toUpstreamNode(_ node: LeaderNode, isRoot: Bool) -> UpstreamLeaderNode {
@@ -695,9 +769,27 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
         )
     }
 
-    private static func fromUpstreamNode(_ raw: UpstreamLeaderNode, isRoot: Bool) -> LeaderNode {
-        if raw.type.lowercased() == "group" || isRoot {
-            let children = (raw.actions ?? []).map { fromUpstreamNode($0, isRoot: false) }
+    private static func fromUpstreamNode(
+        _ raw: UpstreamLeaderNode,
+        isRoot: Bool,
+        depth: Int,
+        nodeCount: inout Int
+    ) throws -> LeaderNode {
+        guard depth <= maxImportDepth else {
+            throw KKError("LeaderKey 配置嵌套深度超过上限（\(maxImportDepth) 层）")
+        }
+        nodeCount += 1
+        guard nodeCount <= maxImportNodes else {
+            throw KKError("LeaderKey 配置节点总数超过上限（\(maxImportNodes) 个）")
+        }
+
+        let normalizedType = raw.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedType == "group" || isRoot {
+            var children: [LeaderNode] = []
+            children.reserveCapacity((raw.actions ?? []).count)
+            for child in (raw.actions ?? []) {
+                children.append(try fromUpstreamNode(child, isRoot: false, depth: depth + 1, nodeCount: &nodeCount))
+            }
             return LeaderNode(
                 key: isRoot ? "" : LeaderNode.normalizeTriggerKey(raw.key ?? ""),
                 label: isRoot ? "根菜单" : (raw.label ?? "分组"),
@@ -706,13 +798,14 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
             )
         }
         let kind: ShortcutActionKind
-        switch raw.type.lowercased() {
+        switch normalizedType {
         case "application": kind = .application
         case "folder": kind = .folder
         case "url": kind = .url
         case "command": kind = .command
         case "shortcut": kind = .shortcut
-        default: kind = .application
+        default:
+            throw KKError("不支持的 LeaderKey 动作类型：\(raw.type)")
         }
         return LeaderNode(
             key: LeaderNode.normalizeTriggerKey(raw.key ?? ""),
@@ -816,7 +909,7 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
             }
         case .url:
             let finalStr: String
-            if trimmed.contains("://") {
+            if Self.hasExplicitURLScheme(trimmed) {
                 finalStr = trimmed
             } else {
                 finalStr = "https://\(trimmed)"
@@ -893,7 +986,42 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
         }
     }
 
+    nonisolated private static let commandTimeoutSeconds: TimeInterval = 15.0
+    nonisolated private static let maxOutputCaptureBytes = 64 * 1024
+
+    private static func hasExplicitURLScheme(_ value: String) -> Bool {
+        if value.contains("://") { return true }
+        guard let colonIdx = value.firstIndex(of: ":") else { return false }
+        let prefix = value[..<colonIdx]
+        guard let first = prefix.first, first.isLetter else { return false }
+        let validScheme = prefix.allSatisfy { $0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" }
+        guard validScheme else { return false }
+        let afterColon = value[value.index(after: colonIdx)...]
+        if prefix.lowercased() == "localhost", afterColon.first?.isNumber == true {
+            return false
+        }
+        return !afterColon.isEmpty
+    }
+
+    nonisolated private static func readCappedPipeData(from handle: FileHandle, maxBytes: Int) -> Data {
+        var result = Data()
+        while true {
+            let chunk = handle.readData(ofLength: 8192)
+            if chunk.isEmpty { break }
+            if result.count < maxBytes {
+                let remaining = maxBytes - result.count
+                if chunk.count <= remaining {
+                    result.append(chunk)
+                } else {
+                    result.append(chunk.prefix(remaining))
+                }
+            }
+        }
+        return result
+    }
+
     private func runShellCommandAsync(_ command: String, title: String, showOutputHUD: Bool) {
+        let registry = activeProcessRegistry
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
@@ -916,32 +1044,60 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
                 return
             }
 
-            // Drain stdout & stderr concurrently to prevent 64KB POSIX pipe deadlocks
+            registry.register(proc)
+            defer { registry.unregister(proc) }
+
+            let timeoutLock = NSLock()
+            var didTimeout = false
+            let timeoutWork = DispatchWorkItem {
+                timeoutLock.lock()
+                didTimeout = true
+                timeoutLock.unlock()
+                if proc.isRunning {
+                    proc.terminate()
+                    let pid = proc.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                        if proc.isRunning && pid > 0 {
+                            _ = Darwin.kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.commandTimeoutSeconds, execute: timeoutWork)
+
+            // Drain stdout & stderr concurrently with 64 KB capture cap to prevent POSIX pipe deadlocks & unbounded memory
             var outData = Data()
             var errData = Data()
             let group = DispatchGroup()
             group.enter()
             DispatchQueue.global(qos: .utility).async {
-                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                outData = Self.readCappedPipeData(from: outPipe.fileHandleForReading, maxBytes: Self.maxOutputCaptureBytes)
                 try? outPipe.fileHandleForReading.close()
                 group.leave()
             }
             group.enter()
             DispatchQueue.global(qos: .utility).async {
-                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                errData = Self.readCappedPipeData(from: errPipe.fileHandleForReading, maxBytes: Self.maxOutputCaptureBytes)
                 try? errPipe.fileHandleForReading.close()
                 group.leave()
             }
 
             proc.waitUntilExit()
+            timeoutWork.cancel()
             group.wait()
 
+            timeoutLock.lock()
+            let timedOut = didTimeout
+            timeoutLock.unlock()
+
             let exitCode = proc.terminationStatus
-            let outText = (String(data: outData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let errText = (String(data: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let outText = String(decoding: outData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 
             Task { @MainActor in
-                if exitCode != 0 {
+                if timedOut {
+                    self?.postHUD("命令「\(title)」执行超时（\(Int(Self.commandTimeoutSeconds)) 秒）", style: "error")
+                } else if exitCode != 0 {
                     let snippet = String((errText.isEmpty ? outText : errText).prefix(80))
                     self?.postHUD("命令「\(title)」退出码 \(exitCode)\(snippet.isEmpty ? "" : "：\(snippet)")", style: "error")
                 } else if showOutputHUD {
@@ -953,10 +1109,11 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
     }
 
     private func runAppleShortcutAsync(name: String, title: String) {
+        let registry = activeProcessRegistry
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-            proc.arguments = ["run", name]
+            proc.arguments = ["run", "--", name]
             let errPipe = Pipe()
             proc.standardInput = FileHandle.nullDevice
             proc.standardOutput = FileHandle.nullDevice
@@ -972,21 +1129,49 @@ public final class QuickShortcutsModule: NSObject, ObservableObject, @preconcurr
                 return
             }
 
+            registry.register(proc)
+            defer { registry.unregister(proc) }
+
+            let timeoutLock = NSLock()
+            var didTimeout = false
+            let timeoutWork = DispatchWorkItem {
+                timeoutLock.lock()
+                didTimeout = true
+                timeoutLock.unlock()
+                if proc.isRunning {
+                    proc.terminate()
+                    let pid = proc.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                        if proc.isRunning && pid > 0 {
+                            _ = Darwin.kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.commandTimeoutSeconds, execute: timeoutWork)
+
             var errData = Data()
             let group = DispatchGroup()
             group.enter()
             DispatchQueue.global(qos: .utility).async {
-                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                errData = Self.readCappedPipeData(from: errPipe.fileHandleForReading, maxBytes: Self.maxOutputCaptureBytes)
                 try? errPipe.fileHandleForReading.close()
                 group.leave()
             }
             proc.waitUntilExit()
+            timeoutWork.cancel()
             group.wait()
 
+            timeoutLock.lock()
+            let timedOut = didTimeout
+            timeoutLock.unlock()
+
             let exitCode = proc.terminationStatus
-            let errText = (String(data: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             Task { @MainActor in
-                if exitCode != 0 {
+                if timedOut {
+                    self?.postHUD("快捷指令「\(title)」运行超时（\(Int(Self.commandTimeoutSeconds)) 秒）", style: "error")
+                } else if exitCode != 0 {
                     let snippet = String(errText.prefix(80))
                     self?.postHUD("快捷指令「\(title)」失败\(snippet.isEmpty ? "" : "：\(snippet)")", style: "error")
                 } else {
@@ -1223,7 +1408,7 @@ private final class LeaderKeyOverlayController: NSObject, NSWindowDelegate {
     private let state = LeaderKeyOverlayState()
     private var panel: LeaderKeyFloatingPanel?
     private var glassHostingView: KKGlassHostingView<LeaderKeyOverlayView>?
-    private var isHiding: Bool = false
+    private var presentationGeneration: UInt64 = 0
 
     init(module: QuickShortcutsModule) {
         self.module = module
@@ -1232,6 +1417,7 @@ private final class LeaderKeyOverlayController: NSObject, NSWindowDelegate {
 
     func show() {
         guard let module else { return }
+        presentationGeneration &+= 1
         state.groupStack = [module.leaderRoot]
         state.missMessage = nil
 
@@ -1251,9 +1437,6 @@ private final class LeaderKeyOverlayController: NSObject, NSWindowDelegate {
                 },
                 onBack: { [weak self] in
                     self?.navigateUpOrClose()
-                },
-                onClose: { [weak self] in
-                    self?.hide()
                 }
             )
             let glassHosting = KKGlassHostingView(
@@ -1274,8 +1457,9 @@ private final class LeaderKeyOverlayController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
-        guard let currentPanel = panel, !isHiding else { return }
-        isHiding = true
+        guard let currentPanel = panel else { return }
+        presentationGeneration &+= 1
+        let hideGen = presentationGeneration
         currentPanel.delegate = nil
         currentPanel.onKeyEvent = nil
         currentPanel.orderOut(nil)
@@ -1285,11 +1469,11 @@ private final class LeaderKeyOverlayController: NSObject, NSWindowDelegate {
         module?.syncOverlayHiddenState()
 
         // Deferred teardown past autorelease pool drain (prevents NSWindow objc_release crash)
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
             currentPanel.contentViewController = nil
             currentPanel.contentView = nil
             _ = oldHosting
-            self.isHiding = false
+            _ = self?.presentationGeneration == hideGen
         }
     }
 
@@ -1387,7 +1571,6 @@ private struct LeaderKeyOverlayView: View {
     @ObservedObject var state: LeaderKeyOverlayState
     let onSelectNode: (LeaderNode) -> Void
     let onBack: () -> Void
-    let onClose: () -> Void
 
     var body: some View {
         let items = state.currentGroup?.children ?? []
@@ -1535,7 +1718,24 @@ private struct LeaderOverlayItemRow: View {
 }
 
 private struct LeaderNodeIconView: View {
+    private static let iconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     let node: LeaderNode
+
+    private static func cachedIcon(forPath expanded: String) -> NSImage? {
+        let key = expanded as NSString
+        if let cached = iconCache.object(forKey: key) {
+            return cached
+        }
+        guard FileManager.default.fileExists(atPath: expanded) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: expanded)
+        iconCache.setObject(icon, forKey: key)
+        return icon
+    }
 
     var body: some View {
         if node.isGroup {
@@ -1545,8 +1745,8 @@ private struct LeaderNodeIconView: View {
                 .foregroundStyle(KKTheme.accent)
         } else if node.actionKind == .application {
             let expanded = (node.value as NSString).expandingTildeInPath
-            if FileManager.default.fileExists(atPath: expanded) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: expanded))
+            if let icon = Self.cachedIcon(forPath: expanded) {
+                Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)

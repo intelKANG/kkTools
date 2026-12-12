@@ -402,14 +402,31 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
     private var hostingController: KKGlassHostingController<MenuBarPanelContentView>?
     private var currentVisibleFrame: NSRect = NSRect(x: 0, y: 0, width: 1440, height: 875)
     private var currentPanelWidth: CGFloat = 352
+    private struct StatusItemRenderState: Equatable {
+        let showAppIcon: Bool
+        let iconStyle: String
+        let customSymbolName: String
+        let customMonogramText: String
+        let showIconsInMetrics: Bool
+        let separator: String
+        let segments: [MenuBarRenderedSegment]
+    }
+
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
-    private var isClosingPanel = false
+    private var panelGeneration: UInt64 = 0
+    private var lastPanelCloseTime: TimeInterval = 0
 
     private var updateTimer: Timer?
     private var cancellables: Set<AnyCancellable> = []
     private var cachedMonogramIcons: [String: NSImage] = [:]
+    private var lastStatusItemRenderState: StatusItemRenderState?
     private var previousCPUTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
+
+    private let batteryQueue = DispatchQueue(label: "com.kang.kktool.menubar.battery", qos: .utility)
+    private var cachedBatteryStatus: (percent: Int, isCharging: Bool)?
+    private var isSamplingBattery = false
+    private var lastBatterySampleTime: Date = .distantPast
 
     private let onOpenDashboard: (DashboardSection?) -> Void
     private let onOpenMenuBarSettings: () -> Void
@@ -441,7 +458,7 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         configureStatusButton()
         observeSettingsAndState()
         refreshStatusItemTitle()
-        startStatusTimer()
+        syncStatusTimer(for: SettingsStore.shared.menuBarConfig)
     }
 
     deinit {
@@ -471,6 +488,7 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] config in
                 self?.syncThermalMenuBarRequirements(config: config)
+                self?.syncStatusTimer(for: config)
                 self?.refreshStatusItemTitle()
             }
             .store(in: &cancellables)
@@ -513,6 +531,7 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
+                guard SettingsStore.shared.menuBarConfig.isEnabled(MenuBarMetricID.standlock) else { return }
                 self?.refreshStatusItemTitle()
             }
             .store(in: &cancellables)
@@ -529,6 +548,17 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func syncStatusTimer(for config: MenuBarConfig) {
+        let hasEnabledMetrics = config.normalized().items.contains { $0.enabled }
+        if hasEnabledMetrics {
+            if updateTimer == nil {
+                startStatusTimer()
+            }
+        } else {
+            stopStatusTimer()
+        }
+    }
+
     private func startStatusTimer() {
         updateTimer?.invalidate()
         let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
@@ -539,6 +569,11 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         timer.tolerance = 0.6
         RunLoop.main.add(timer, forMode: .common)
         updateTimer = timer
+    }
+
+    private func stopStatusTimer() {
+        updateTimer?.invalidate()
+        updateTimer = nil
     }
 
     private func makeMonogramIcon(text rawText: String = MenuBarConfig.defaultMonogramText) -> NSImage {
@@ -619,10 +654,23 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
     public func refreshStatusItemTitle() {
         guard let button = statusItem.button else { return }
         let config = SettingsStore.shared.menuBarConfig.normalized()
-        applyStatusIcon(config: config)
 
         let values = collectLiveMetricValues(for: config)
         let segments = MenuBarFormatter.renderSegments(config: config, values: values)
+
+        let renderState = StatusItemRenderState(
+            showAppIcon: config.showAppIcon,
+            iconStyle: config.iconStyle,
+            customSymbolName: config.customSymbolName,
+            customMonogramText: config.customMonogramText,
+            showIconsInMetrics: config.showIconsInMetrics,
+            separator: config.separator,
+            segments: segments
+        )
+        guard renderState != lastStatusItemRenderState else { return }
+        lastStatusItemRenderState = renderState
+
+        applyStatusIcon(config: config)
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         let textAttrs: [NSAttributedString.Key: Any] = [.font: font]
@@ -713,10 +761,14 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
             values.memoryUsagePercent = sampleMemoryUsagePercent()
         }
 
-        if config.isEnabled(MenuBarMetricID.battery),
-           let battery = sampleBatteryStatus() {
-            values.batteryPercent = battery.percent
-            values.batteryCharging = battery.isCharging
+        if config.isEnabled(MenuBarMetricID.battery) {
+            triggerBackgroundBatterySampleIfNeeded()
+            if let battery = cachedBatteryStatus {
+                values.batteryPercent = battery.percent
+                values.batteryCharging = battery.isCharging
+            }
+        } else {
+            cachedBatteryStatus = nil
         }
 
         // Only access thermal/external drive metrics if user enabled at least one thermal metric
@@ -823,7 +875,27 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         return min(max((usedBytes / physical) * 100.0, 0), 100)
     }
 
-    private func sampleBatteryStatus() -> (percent: Int, isCharging: Bool)? {
+    private func triggerBackgroundBatterySampleIfNeeded() {
+        let now = Date()
+        guard !isSamplingBattery, now.timeIntervalSince(lastBatterySampleTime) >= 2.5 else { return }
+        isSamplingBattery = true
+        lastBatterySampleTime = now
+        batteryQueue.async { [weak self] in
+            let result = Self.readBatteryStatusFromIOKit()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSamplingBattery = false
+                let changed = self.cachedBatteryStatus?.percent != result?.percent
+                    || self.cachedBatteryStatus?.isCharging != result?.isCharging
+                self.cachedBatteryStatus = result
+                if changed && SettingsStore.shared.menuBarConfig.isEnabled(MenuBarMetricID.battery) {
+                    self.refreshStatusItemTitle()
+                }
+            }
+        }
+    }
+
+    nonisolated private static func readBatteryStatusFromIOKit() -> (percent: Int, isCharging: Bool)? {
         guard let infoRef = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let listRef = IOPSCopyPowerSourcesList(infoRef)?.takeRetainedValue() as? [CFTypeRef],
               !listRef.isEmpty else {
@@ -860,6 +932,10 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         if isRightClick {
             closePanel()
             showRightClickMenu()
+            return
+        }
+
+        if !isPanelVisible && (ProcessInfo.processInfo.systemUptime - lastPanelCloseTime) < 0.15 {
             return
         }
 
@@ -1019,7 +1095,8 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         if panel != nil {
             closePanel()
         }
-        isClosingPanel = false
+        panelGeneration &+= 1
+        let activeGeneration = panelGeneration
 
         // Refresh today's usage & thermal telemetry lazily on panel open
         ModuleRegistry.shared.module(ofType: UsageTrackerModule.self)?.refreshTodayPublishedStats()
@@ -1059,7 +1136,7 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
                 }
             },
             onPreferredHeightChange: { [weak self] newHeight in
-                self?.updatePanelHeight(newHeight)
+                self?.updatePanelHeight(newHeight, generation: activeGeneration)
             }
         )
 
@@ -1115,8 +1192,8 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         installDismissMonitors()
     }
 
-    private func updatePanelHeight(_ preferredHeight: CGFloat) {
-        guard let activePanel = panel, !isClosingPanel, preferredHeight > 1 else { return }
+    private func updatePanelHeight(_ preferredHeight: CGFloat, generation: UInt64) {
+        guard let activePanel = panel, panelGeneration == generation, preferredHeight > 1 else { return }
         let maxHeight = max(240, currentVisibleFrame.height - 24)
         let clampedHeight = min(max(ceil(preferredHeight), 120), maxHeight)
         guard abs(activePanel.frame.height - clampedHeight) >= 1.5 else { return }
@@ -1137,8 +1214,9 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
     /// to prevent `objc_release` over-release crashes inside SwiftUI button action autorelease pools.
     public func closePanel() {
         removeDismissMonitors()
-        guard let existingPanel = panel, !isClosingPanel else { return }
-        isClosingPanel = true
+        guard let existingPanel = panel else { return }
+        panelGeneration &+= 1
+        lastPanelCloseTime = ProcessInfo.processInfo.systemUptime
 
         existingPanel.delegate = nil
         existingPanel.orderOut(nil)
@@ -1147,11 +1225,10 @@ public final class MenuBarController: NSObject, NSWindowDelegate {
         panel = nil
         hostingController = nil
 
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.async {
             existingPanel.contentViewController = nil
             existingPanel.contentView = nil
             _ = retainedHosting
-            self?.isClosingPanel = false
         }
     }
 

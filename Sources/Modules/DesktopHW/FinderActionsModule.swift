@@ -1059,9 +1059,36 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         )
     }
 
+    private func validateSafeSinglePathComponent(_ value: String, label: String) throws -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains(".."),
+              !trimmed.contains("\0") else {
+            throw KKError("非法的\(label): \(value)")
+        }
+        return trimmed
+    }
+
+    private func verifyTemplateURLWithinTemplatesDir(_ url: URL) throws {
+        let basePath = templatesDirectoryURL.resolvingSymlinksInPath().path
+        let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        let resolvedPath = url.resolvingSymlinksInPath().path
+        guard resolvedPath.hasPrefix(basePrefix) else {
+            throw KKError("模板路径超出允许目录范围")
+        }
+    }
+
     public func addCustomTemplate(from sourceURL: URL) throws {
         ensureDefaultTemplates()
         let dest = templatesDirectoryURL.appendingPathComponent(sourceURL.lastPathComponent)
+        if sourceURL.resolvingSymlinksInPath() == dest.resolvingSymlinksInPath() {
+            refreshTemplates()
+            return
+        }
         let fm = FileManager.default
         if fm.fileExists(atPath: dest.path) {
             try fm.removeItem(at: dest)
@@ -1071,7 +1098,9 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
     }
 
     public func deleteTemplate(named name: String) throws {
-        let target = templatesDirectoryURL.appendingPathComponent(name)
+        let safeName = try validateSafeSinglePathComponent(name, label: "模板名称")
+        let target = templatesDirectoryURL.appendingPathComponent(safeName)
+        try verifyTemplateURLWithinTemplatesDir(target)
         if FileManager.default.fileExists(atPath: target.path) {
             try FileManager.default.removeItem(at: target)
         }
@@ -1116,12 +1145,17 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
             throw KKError("目标路径不是文件夹: \(directory)")
         }
 
-        let normalized = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = try validateSafeSinglePathComponent(template, label: "模板名称")
         let lower = normalized.lowercased()
 
         // Folder creation
         if lower == "folder" || lower == "dir" || lower == "directory" {
-            let baseName = (customFilename?.isEmpty == false) ? customFilename! : "新建文件夹"
+            let baseName: String
+            if let custom = customFilename, !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                baseName = try validateSafeSinglePathComponent(custom, label: "文件夹名称")
+            } else {
+                baseName = "新建文件夹"
+            }
             let dest = uniqueURL(in: dirURL, baseName: baseName, ext: nil)
             do {
                 try fm.createDirectory(at: dest, withIntermediateDirectories: false)
@@ -1146,11 +1180,12 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         }
 
         let templateURL = templatesDirectoryURL.appendingPathComponent(resolvedTemplateFile)
+        try verifyTemplateURLWithinTemplatesDir(templateURL)
         let targetExt: String
         let desiredBaseName: String
 
         if let custom = customFilename, !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let clean = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = try validateSafeSinglePathComponent(custom, label: "文件名")
             let customURL = URL(fileURLWithPath: clean)
             if !customURL.pathExtension.isEmpty {
                 desiredBaseName = customURL.deletingPathExtension().lastPathComponent
@@ -1367,7 +1402,7 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         // Fallback via /usr/bin/open
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-a", "Terminal", directory]
+        proc.arguments = ["-a", "Terminal", "--", directory]
         try? proc.run()
     }
 
@@ -1380,20 +1415,21 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
             && !NSWorkspace.shared.isFilePackage(atPath: targetURL.path)
 
         let requestedID = preferredBundleID ?? (menuPreferences.preferredEditorBundleID == "auto" ? nil : menuPreferences.preferredEditorBundleID)
-        if let requestedID, !requestedID.isEmpty {
-            let match = Self.editorCandidates.first(where: { $0.bundleID == requestedID })
-            let canOpenDir = match?.supportsDirectories ?? true
+        if let requestedID,
+           !requestedID.isEmpty,
+           let match = Self.editorCandidates.first(where: { $0.bundleID == requestedID }) {
+            let canOpenDir = match.supportsDirectories
             if !isPlainDirectory || canOpenDir {
-                if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: requestedID) {
+                if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: match.bundleID) {
                     let cfg = NSWorkspace.OpenConfiguration()
                     cfg.activates = true
                     NSWorkspace.shared.open([targetURL], withApplicationAt: appURL, configuration: cfg)
                     return
                 }
-                if let appPath = match?.appPath, FileManager.default.fileExists(atPath: appPath) {
+                if FileManager.default.fileExists(atPath: match.appPath) {
                     let cfg = NSWorkspace.OpenConfiguration()
                     cfg.activates = true
-                    NSWorkspace.shared.open([targetURL], withApplicationAt: URL(fileURLWithPath: appPath), configuration: cfg)
+                    NSWorkspace.shared.open([targetURL], withApplicationAt: URL(fileURLWithPath: match.appPath), configuration: cfg)
                     return
                 }
             }

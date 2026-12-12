@@ -138,13 +138,22 @@ public final class Database: @unchecked Sendable {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kktool", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dbPath = dir.appendingPathComponent("kktool.db").path
-        do {
-            return try Database(path: dbPath)
-        } catch {
-            fputs("[kkTool][Database] Falling back to in-memory DB: \(error)\n", stderr)
-            return try! Database(path: ":memory:")
+        var lastError: Error?
+        for attempt in 0..<3 {
+            do {
+                return try Database(path: dbPath)
+            } catch {
+                lastError = error
+                if attempt < 2 {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
         }
+        fputs("[kkTool][Database] Falling back to in-memory DB after 3 attempts: \(String(describing: lastError))\n", stderr)
+        return try! Database(path: ":memory:")
     }()
+
+    private static let emptyBlobDummy: UInt8 = 0
 
     public let path: String
     private var db: OpaquePointer?
@@ -187,10 +196,10 @@ public final class Database: @unchecked Sendable {
     }
 
     private func configurePragmas() throws {
+        try executeRaw("PRAGMA busy_timeout = 5000;")
         try executeRaw("PRAGMA journal_mode = WAL;")
         try executeRaw("PRAGMA synchronous = NORMAL;")
         try executeRaw("PRAGMA foreign_keys = ON;")
-        try executeRaw("PRAGMA busy_timeout = 5000;")
         try executeRaw("PRAGMA temp_store = MEMORY;")
     }
 
@@ -303,14 +312,6 @@ public final class Database: @unchecked Sendable {
         try query(sql, params: params).first
     }
 
-    /// Number of rows modified by the most recent statement.
-    public func lastChanges() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let handle = db else { return 0 }
-        return Int(sqlite3_changes(handle))
-    }
-
     /// Execute a block atomically inside a SQLite transaction.
     /// Supports nested re-entrant calls on the same thread via `SAVEPOINT`.
     @discardableResult
@@ -365,12 +366,25 @@ public final class Database: @unchecked Sendable {
                 let safeDouble = v.isFinite ? v : 0.0
                 rc = sqlite3_bind_double(stmt, pos, safeDouble)
             case .text(let s):
-                rc = s.withCString { cstr in
-                    sqlite3_bind_text(stmt, pos, cstr, -1, SQLITE_TRANSIENT)
+                let utf8 = Array(s.utf8)
+                if utf8.isEmpty {
+                    var emptyChar: CChar = 0
+                    rc = sqlite3_bind_text(stmt, pos, &emptyChar, 0, SQLITE_TRANSIENT)
+                } else {
+                    rc = utf8.withUnsafeBytes { rawBuf in
+                        let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: CChar.self)
+                        return sqlite3_bind_text(stmt, pos, ptr, Int32(utf8.count), SQLITE_TRANSIENT)
+                    }
                 }
             case .blob(let d):
-                rc = d.withUnsafeBytes { rawBuf in
-                    sqlite3_bind_blob(stmt, pos, rawBuf.baseAddress, Int32(d.count), SQLITE_TRANSIENT)
+                if d.isEmpty {
+                    rc = withUnsafePointer(to: Self.emptyBlobDummy) { ptr in
+                        sqlite3_bind_blob(stmt, pos, UnsafeRawPointer(ptr), 0, SQLITE_TRANSIENT)
+                    }
+                } else {
+                    rc = d.withUnsafeBytes { rawBuf in
+                        sqlite3_bind_blob(stmt, pos, rawBuf.baseAddress, Int32(d.count), SQLITE_TRANSIENT)
+                    }
                 }
             }
             if rc != SQLITE_OK {

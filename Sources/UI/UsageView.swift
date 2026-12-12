@@ -72,7 +72,7 @@ public struct UsageView: View {
             reloadData()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                if !Task.isCancelled {
+                if !Task.isCancelled && module.isRunning {
                     reloadData()
                 }
             }
@@ -171,13 +171,17 @@ public struct UsageView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     private var activeWindowText: String {
         guard let first = report?.firstActiveTs, let last = report?.lastActiveTs else {
             return "--:-- – --:--"
         }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return "\(formatter.string(from: Date(timeIntervalSince1970: first))) – \(formatter.string(from: Date(timeIntervalSince1970: last)))"
+        return "\(Self.timeFormatter.string(from: Date(timeIntervalSince1970: first))) – \(Self.timeFormatter.string(from: Date(timeIntervalSince1970: last)))"
     }
 
     // MARK: - Chart Card
@@ -561,9 +565,7 @@ public struct UsageView: View {
     }
 
     private func formatTimeSpan(start: TimeInterval, end: TimeInterval) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return "\(fmt.string(from: Date(timeIntervalSince1970: start)))–\(fmt.string(from: Date(timeIntervalSince1970: end)))"
+        "\(Self.timeFormatter.string(from: Date(timeIntervalSince1970: start)))–\(Self.timeFormatter.string(from: Date(timeIntervalSince1970: end)))"
     }
 
     private func proportionBar(active: Double, media: Double) -> some View {

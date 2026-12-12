@@ -208,7 +208,7 @@ private func sendRequestSync(session: URLSession, url: URL, body: Data) -> (stat
 let baseURL = resolveMCPBaseURL()
 
 if CommandLine.arguments.contains("--version") {
-    print("kktool-mcp 1.6.0")
+    print("kktool-mcp 1.7.2")
     exit(0)
 }
 
@@ -252,6 +252,21 @@ guard let mcpURL = URL(string: "\(baseURL)/mcp") else {
     exit(2)
 }
 
+private func isValidJSONRPCResponse(_ obj: Any) -> Bool {
+    if let dict = obj as? [String: Any] {
+        guard (dict["jsonrpc"] as? String) == "2.0" else { return false }
+        return dict["result"] != nil || dict["error"] != nil
+    }
+    if let arr = obj as? [Any], !arr.isEmpty {
+        return arr.allSatisfy { item in
+            guard let dict = item as? [String: Any],
+                  (dict["jsonrpc"] as? String) == "2.0" else { return false }
+            return dict["result"] != nil || dict["error"] != nil
+        }
+    }
+    return false
+}
+
 // Read newline-delimited JSON-RPC 2.0 messages (single objects or batch arrays) from stdin and forward to local kkTool HTTP server.
 while let line = readLine(strippingNewline: true) {
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -275,19 +290,29 @@ while let line = readLine(strippingNewline: true) {
         continue
     }
 
-    if let data = respData, !data.isEmpty {
-        // Ensure compact single-line JSON on stdout per MCP stdio transport spec.
-        if let jsonObj = try? JSONSerialization.jsonObject(with: data),
-           let compact = serializeCompactJSON(jsonObj) {
-            writeStdoutLine(compact)
-        } else {
-            let singleLine = data.filter { $0 != UInt8(ascii: "\n") && $0 != UInt8(ascii: "\r") }
-            writeStdoutLine(Data(singleLine))
+    guard status == 200 else {
+        var detail = ""
+        if let data = respData,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let errMsg = obj["error"] as? String, !errMsg.isEmpty {
+            detail = ": \(errMsg)"
         }
+        emitFallbackError(
+            for: parsedJSON,
+            message: "kkTools MCP server returned HTTP \(status)\(detail)"
+        )
+        continue
+    }
+
+    if let data = respData, !data.isEmpty,
+       let jsonObj = try? JSONSerialization.jsonObject(with: data),
+       isValidJSONRPCResponse(jsonObj),
+       let compact = serializeCompactJSON(jsonObj) {
+        writeStdoutLine(compact)
     } else {
         emitFallbackError(
             for: parsedJSON,
-            message: "Empty response from kkTools MCP server (HTTP \(status))"
+            message: "Invalid or non-JSON-RPC response from kkTools MCP server (HTTP \(status))"
         )
     }
 }

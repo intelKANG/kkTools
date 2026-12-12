@@ -907,6 +907,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     private var tickTimer: DispatchSourceTimer?
     private var backgroundActivityToken: NSObjectProtocol?
     private var lastTickWallTime: Date?
+    private var tickResidualSeconds: TimeInterval = 0
     private var lastBreakEndedAt: Date?
     private var tickCounter: Int = 0
     private var isApplyingClampedConfig: Bool = false
@@ -929,7 +930,8 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
     private var lastCalendarCheckTime: Date = .distantPast
     private var cachedCalendarBusy: Bool = false
-    private lazy var eventStore = EKEventStore()
+    private var calendarProbeInFlight: Bool = false
+    private nonisolated static let calendarEventStore = EKEventStore()
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -998,13 +1000,8 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         if secondsUntilNextBreak <= 0 {
             secondsUntilNextBreak = config.workIntervalSeconds
         }
-        if backgroundActivityToken == nil {
-            backgroundActivityToken = ProcessInfo.processInfo.beginActivity(
-                options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled],
-                reason: "StandLock active work/break countdown timer"
-            )
-        }
         lastTickWallTime = Date()
+        tickResidualSeconds = 0
         installSystemObservers()
         startTickTimer()
         if isPomodoroMode {
@@ -1012,17 +1009,16 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         } else {
             refreshScheduleWindowState()
         }
+        syncBackgroundActivityAssertion()
     }
 
     public func stop() {
         guard isRunning else { return }
         isRunning = false
         stopTickTimer()
-        if let token = backgroundActivityToken {
-            ProcessInfo.processInfo.endActivity(token)
-            backgroundActivityToken = nil
-        }
+        releaseBackgroundActivityAssertion()
         lastTickWallTime = nil
+        tickResidualSeconds = 0
         removeSystemObservers()
         dismissPreBreakHUD()
         if isBreakActive {
@@ -1659,7 +1655,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             completion?(true)
             return
         }
-        eventStore.requestFullAccessToEvents { granted, _ in
+        Self.calendarEventStore.requestFullAccessToEvents { granted, _ in
             DispatchQueue.main.async {
                 completion?(granted)
             }
@@ -1680,6 +1676,38 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         timer.resume()
         tickTimer = timer
         lastTickWallTime = Date()
+        tickResidualSeconds = 0
+    }
+
+    private var isActivelyCountingDown: Bool {
+        guard isRunning else { return false }
+        if isPomodoroMode {
+            return pomodoroRunState == .running
+        }
+        if isBreakActive {
+            return true
+        }
+        return !isPaused && !isOutsideScheduleWindow && !isScreenLocked && !hasCreditedCurrentIdleEpisode
+    }
+
+    private func syncBackgroundActivityAssertion() {
+        if isActivelyCountingDown {
+            if backgroundActivityToken == nil {
+                backgroundActivityToken = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled],
+                    reason: "StandLock active work/break countdown timer"
+                )
+            }
+        } else {
+            releaseBackgroundActivityAssertion()
+        }
+    }
+
+    private func releaseBackgroundActivityAssertion() {
+        if let token = backgroundActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            backgroundActivityToken = nil
+        }
     }
 
     private func ensureTickTimerRunning() {
@@ -1695,18 +1723,29 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
     private func onTick() {
         guard isRunning else { return }
+        defer { syncBackgroundActivityAssertion() }
         tickCounter &+= 1
         let now = Date()
         let elapsedSeconds: Int
         if let last = lastTickWallTime {
             let rawDelta = now.timeIntervalSince(last)
-            // Guard against large sleep/wake clock jumps (handled separately by workspace wake observers)
-            if rawDelta >= 1.0 && rawDelta <= 60.0 {
-                elapsedSeconds = Int(floor(rawDelta))
+            if rawDelta < 0 {
+                // Guard against backward clock jumps (NTP or manual adjustment)
+                tickResidualSeconds = 0
+                elapsedSeconds = 0
+            } else if rawDelta <= 60.0 {
+                // Carry fractional remainder across ticks to eliminate cumulative drift
+                let accumulated = rawDelta + tickResidualSeconds
+                let whole = Int(floor(accumulated))
+                tickResidualSeconds = accumulated - Double(whole)
+                elapsedSeconds = whole
             } else {
+                // Guard against large sleep/wake clock jumps (handled separately by workspace wake observers)
+                tickResidualSeconds = 0
                 elapsedSeconds = 1
             }
         } else {
+            tickResidualSeconds = 0
             elapsedSeconds = 1
         }
         lastTickWallTime = now
@@ -1717,7 +1756,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
         // 0. Pomodoro mode: active task-oriented countdown (no idle reset, no schedule silence, no call deferral)
         if isPomodoroMode {
-            if pomodoroRunState == .running {
+            if pomodoroRunState == .running, elapsedSeconds > 0 {
                 advancePomodoroCountdown(by: elapsedSeconds)
             }
             return
@@ -1725,6 +1764,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
         // 1. Active break countdown
         if isBreakActive {
+            guard elapsedSeconds > 0 else { return }
             if breakRemainingSeconds > elapsedSeconds {
                 breakRemainingSeconds -= elapsedSeconds
             } else {
@@ -1935,17 +1975,23 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         if !new.preBreakNoticeEnabled {
             dismissPreBreakHUD()
         }
-        if !new.deferDuringCalls && !new.deferDuringCalendarEvents {
+        if !new.deferDuringCalls {
             cachedCallActive = false
             cachedCallDetail = nil
-            cachedCalendarBusy = false
+            micSustainedSince = nil
             callGraceUntil = nil
+        }
+        if !new.deferDuringCalendarEvents {
+            cachedCalendarBusy = false
+        }
+        if !new.deferDuringCalls && !new.deferDuringCalendarEvents {
             isDeferredByCall = false
             deferralReason = nil
         }
         if !isPomodoroMode {
             refreshScheduleWindowState()
         }
+        syncBackgroundActivityAssertion()
     }
 
     // MARK: - Idle, Sleep & Screen Lock Observers
@@ -2112,10 +2158,19 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         let checkCalendar = config.deferDuringCalendarEvents
         let graceMinutes = config.postCallGraceMinutes
 
-        // Calendar check (only when already authorized — never prompts!)
-        if checkCalendar && now.timeIntervalSince(lastCalendarCheckTime) >= 30 {
+        // Calendar check (only when already authorized — never prompts; off @MainActor!)
+        if checkCalendar && !calendarProbeInFlight && now.timeIntervalSince(lastCalendarCheckTime) >= 30 {
+            calendarProbeInFlight = true
             lastCalendarCheckTime = now
-            cachedCalendarBusy = checkCurrentCalendarBusy(now: now)
+            let authorized = isCalendarAuthorized
+            probeQueue.async { [weak self] in
+                let busy = authorized ? Self.checkCurrentCalendarBusy(now: now) : false
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.calendarProbeInFlight = false
+                    self.cachedCalendarBusy = self.config.deferDuringCalendarEvents ? busy : false
+                }
+            }
         } else if !checkCalendar {
             cachedCalendarBusy = false
         }
@@ -2139,6 +2194,13 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.callProbeInFlight = false
+                guard self.config.deferDuringCalls else {
+                    self.cachedCallActive = false
+                    self.cachedCallDetail = nil
+                    self.micSustainedSince = nil
+                    self.callGraceUntil = nil
+                    return
+                }
                 let sampleTime = Date()
                 let wasActive = self.cachedCallActive
 
@@ -2422,7 +2484,13 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         return false
     }
 
-    /// Checks CoreMediaIO video devices for active camera usage (`kCMIODevicePropertyDeviceIsRunningSomewhere`).
+    private nonisolated static let virtualCameraNameTokens: [String] = [
+        "virtual", "obs", "loom", "snap camera", "camo", "epoccam",
+        "mmhmm", "ecamm", "ndi", "iriun", "droidcam", "continuity", "desk view"
+    ]
+
+    /// Checks CoreMediaIO physical video devices for active camera usage (`kCMIODevicePropertyDeviceIsRunningSomewhere`),
+    /// skipping virtual cameras (OBS, Loom, Continuity, etc.) so they cannot permanently suppress breaks.
     nonisolated public static func isAnyCameraDeviceRunning() -> Bool {
         var propAddr = CMIOObjectPropertyAddress(
             mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
@@ -2443,6 +2511,49 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         }
 
         for deviceID in deviceIDs {
+            // Skip virtual camera transport devices (matching CoreAudio virtual mic filtering)
+            var transportAddr = CMIOObjectPropertyAddress(
+                mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyTransportType),
+                mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+                mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+            )
+            var transportType: UInt32 = 0
+            var transportUsed: UInt32 = 0
+            if CMIOObjectGetPropertyData(
+                deviceID,
+                &transportAddr,
+                0,
+                nil,
+                UInt32(MemoryLayout<UInt32>.size),
+                &transportUsed,
+                &transportType
+            ) == noErr, transportType == kAudioDeviceTransportTypeVirtual {
+                continue
+            }
+
+            // Skip known virtual camera extensions (OBS, Loom, Continuity, etc.) that report non-virtual transport
+            var nameAddr = CMIOObjectPropertyAddress(
+                mSelector: CMIOObjectPropertySelector(kCMIOObjectPropertyName),
+                mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+                mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+            )
+            var cfName: Unmanaged<CFString>?
+            var nameUsed: UInt32 = 0
+            if CMIOObjectGetPropertyData(
+                deviceID,
+                &nameAddr,
+                0,
+                nil,
+                UInt32(MemoryLayout<Unmanaged<CFString>?>.size),
+                &nameUsed,
+                &cfName
+            ) == noErr, let deviceName = cfName?.takeRetainedValue() as String? {
+                let lower = deviceName.lowercased()
+                if virtualCameraNameTokens.contains(where: { lower.contains($0) }) {
+                    continue
+                }
+            }
+
             var runningAddr = CMIOObjectPropertyAddress(
                 mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
                 mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
@@ -2465,13 +2576,12 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         return false
     }
 
-    /// Checks whether a non-all-day, busy calendar event is currently active (ONLY when already authorized).
-    private func checkCurrentCalendarBusy(now: Date) -> Bool {
-        guard isCalendarAuthorized else { return false }
+    /// Checks whether a non-all-day, busy calendar event is currently active (ONLY when already authorized; runs off `@MainActor`).
+    private nonisolated static func checkCurrentCalendarBusy(now: Date) -> Bool {
         let start = now.addingTimeInterval(-60)
         let end = now.addingTimeInterval(60)
-        let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
-        let events = eventStore.events(matching: predicate)
+        let predicate = calendarEventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
+        let events = calendarEventStore.events(matching: predicate)
         for event in events {
             if event.isAllDay { continue }
             if event.status == .canceled { continue }
@@ -2940,6 +3050,7 @@ public final class StandLockOverlayController {
     private var windows: [StandLockOverlayWindow] = []
     private var localKeyMonitor: Any?
     private weak var previousFrontmostApp: NSRunningApplication?
+    private var presentationGeneration: UInt64 = 0
 
     public init(
         module: StandLockModule,
@@ -2957,8 +3068,16 @@ public final class StandLockOverlayController {
         self.onNextExercise = onNextExercise
     }
 
+    deinit {
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
+    }
+
     public func present() {
         guard NSApp != nil else { return }
+        presentationGeneration &+= 1
         let front = NSWorkspace.shared.frontmostApplication
         if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousFrontmostApp = front
@@ -2976,6 +3095,7 @@ public final class StandLockOverlayController {
 
     public func dismiss() {
         removeLocalKeyMonitor()
+        let dismissGeneration = presentationGeneration
         let exitingWindows = windows
         windows.removeAll()
         let appToRestore = previousFrontmostApp
@@ -2992,18 +3112,23 @@ public final class StandLockOverlayController {
             for win in exitingWindows {
                 win.animator().alphaValue = 0
             }
-        }, completionHandler: {
+        }, completionHandler: { [weak self] in
             DispatchQueue.main.async {
                 for win in exitingWindows {
                     win.orderOut(nil)
+                    win.close()
                 }
-                let visibleNormalWindow = NSApp.windows.first { win in
-                    win.isVisible && !exitingWindows.contains(where: { $0 === win }) && win.level == .normal && win.canBecomeKey
-                }
-                if let mainWin = visibleNormalWindow {
-                    mainWin.makeKeyAndOrderFront(nil)
-                } else {
-                    appToRestore?.activate()
+                // Only restore focus if no newer overlay has been presented since dismiss() started.
+                let isCurrentGeneration = self.map { $0.presentationGeneration == dismissGeneration } ?? true
+                if isCurrentGeneration {
+                    let visibleNormalWindow = NSApp.windows.first { win in
+                        win.isVisible && !exitingWindows.contains(where: { $0 === win }) && win.level == .normal && win.canBecomeKey
+                    }
+                    if let mainWin = visibleNormalWindow {
+                        mainWin.makeKeyAndOrderFront(nil)
+                    } else {
+                        appToRestore?.activate()
+                    }
                 }
                 // Deferred safe teardown prevents SwiftUI NSHostingView release inside an active click handler
                 DispatchQueue.main.async {
@@ -3020,6 +3145,7 @@ public final class StandLockOverlayController {
         windows.removeAll()
         for win in oldWindows {
             win.orderOut(nil)
+            win.close()
             DispatchQueue.main.async {
                 win.contentView = nil
             }

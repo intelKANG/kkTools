@@ -10,9 +10,5 @@
     <array>
         <string>/.kktool/</string>
     </array>
-    <key>com.apple.security.temporary-exception.shared-preference.read-only</key>
-    <array>
-        <string>com.kang.kktool.shared</string>
-    </array>
 </dict>
 </plist>

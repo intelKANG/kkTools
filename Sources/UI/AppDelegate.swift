@@ -158,6 +158,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(observer)
             clipboardHideObserver = nil
         }
+        sigtermSource?.cancel()
+        sigtermSource = nil
+        sigintSource?.cancel()
+        sigintSource = nil
+        menuBarController?.closePanel()
         clipboardPanelController?.hide()
         dashboardController?.close()
         ModuleRegistry.shared.stopAll()
@@ -186,7 +191,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let tabName = comps?.queryItems?.first(where: { $0.name == "tab" })?.value
             let subtabName = comps?.queryItems?.first(where: { $0.name == "subtab" })?.value
-            let route = resolveNavigationRoute(tabRaw: tabName, subtabRaw: subtabName)
+            let route = Self.resolveNavigationRoute(tabRaw: tabName, subtabRaw: subtabName)
             dashboardController?.open(
                 section: route.section,
                 settingsTab: route.settingsTab,
@@ -375,10 +380,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         sigintSource = intSource
     }
 
-    private struct NavigationRoute {
-        var section: DashboardSection?
-        var settingsTab: SettingsView.Tab?
-        var quickShortcutsTab: QuickShortcutsView.ModeTab?
+    public struct NavigationRoute: Equatable {
+        public var section: DashboardSection?
+        public var settingsTab: SettingsView.Tab?
+        public var quickShortcutsTab: QuickShortcutsView.ModeTab?
     }
 
     private func parseRequestedRoute(from args: [String]) -> NavigationRoute {
@@ -394,17 +399,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return args[idx + 1]
         }()
-        return resolveNavigationRoute(tabRaw: tabRaw, subtabRaw: subtabRaw)
+        return Self.resolveNavigationRoute(tabRaw: tabRaw, subtabRaw: subtabRaw)
     }
 
-    private func resolveNavigationRoute(tabRaw: String?, subtabRaw: String?) -> NavigationRoute {
+    public static func resolveNavigationRoute(tabRaw: String?, subtabRaw: String?) -> NavigationRoute {
         let normalizedTab = tabRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedSubtab = subtabRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        let resolvedSection: DashboardSection?
+        var resolvedQuickShortcutsTab: QuickShortcutsView.ModeTab? = nil
+        if let tab = normalizedTab, !tab.isEmpty {
+            switch tab {
+            case "menubar":
+                resolvedSection = .menubarHider
+            case "mcp":
+                resolvedSection = .aiMCP
+            case "hotkeys", "global_hotkeys":
+                resolvedSection = .quickShortcuts
+                resolvedQuickShortcutsTab = .globalHotkeys
+            default:
+                resolvedSection = DashboardSection(rawValue: tab)
+            }
+        } else {
+            resolvedSection = nil
+        }
+
         var route = NavigationRoute(
-            section: normalizedTab.flatMap { DashboardSection(rawValue: $0) },
+            section: resolvedSection,
             settingsTab: nil,
-            quickShortcutsTab: nil
+            quickShortcutsTab: resolvedQuickShortcutsTab
         )
 
         if let subtab = normalizedSubtab, !subtab.isEmpty {

@@ -20,7 +20,6 @@ public enum KKTheme {
     public static let windowBackground = Color(nsColor: .windowBackgroundColor)
     public static let surfaceBackground = Color(nsColor: .controlBackgroundColor)
     public static let elevatedBackground = Color(nsColor: .textBackgroundColor)
-    public static let sidebarBackground = Color(nsColor: .windowBackgroundColor)
     public static let border = Color(nsColor: .separatorColor)
     public static let hairlineSeparator = Color(nsColor: .separatorColor).opacity(0.55)
 
@@ -84,15 +83,12 @@ public enum KKSpace {
     public static let xxl: CGFloat = 24
 
     public static let workspacePadding: CGFloat = 16
-    public static let formMaxWidth: CGFloat = 400
 
     /// Concentric continuous corner tokens:
     /// - Floating panels / popovers / Spotlight: 16–20pt (`radiusFloatingPanel`)
-    /// - Grouped containers / Control Center platters: 12–14pt (`radiusGroup`, `radiusMedium`)
+    /// - Grouped containers / Control Center platters: 12–14pt (`radiusGroup`)
     /// - Nested inner elements: `concentricRadius(outer:inset:)` -> `max(6, R_outer - padding)`
     public static let radiusSmall: CGFloat = 8
-    public static let radiusMedium: CGFloat = 12
-    public static let radiusLarge: CGFloat = 16
     public static let radiusFloatingPanel: CGFloat = 18
     public static let radiusGroup: CGFloat = 12
     public static let radiusInner: CGFloat = 8
@@ -109,14 +105,6 @@ public enum KKSpace {
 public enum KKGlassStyle: Equatable, Sendable {
     case regular
     case clear
-
-    @available(macOS 26.0, *)
-    public var swiftUIGlass: Glass {
-        switch self {
-        case .regular: return .regular
-        case .clear: return .clear
-        }
-    }
 
     @available(macOS 26.0, *)
     public var appKitStyle: NSGlassEffectView.Style {
@@ -178,25 +166,6 @@ public enum KKAppKitGlassHost {
                 cornerRadius: cornerRadius,
                 material: fallbackMaterial
             )
-        }
-    }
-
-    /// Wraps an AppKit `contentView` inside `NSGlassEffectContainerView` on macOS 26+ to merge adjacent glass
-    /// descendants into a single render pass.
-    public static func makeGlassContainer(
-        spacing: CGFloat = KKSpace.sm,
-        contentView: NSView
-    ) -> NSView {
-        if #available(macOS 26.0, *) {
-            let container = NSGlassEffectContainerView()
-            container.spacing = spacing
-            contentView.translatesAutoresizingMaskIntoConstraints = true
-            contentView.autoresizingMask = [.width, .height]
-            contentView.frame = container.bounds
-            container.contentView = contentView
-            return container
-        } else {
-            return contentView
         }
     }
 
@@ -348,7 +317,6 @@ public final class KKGlassHostingController<Content: View>: NSViewController {
     private let isInteractive: Bool
     private let tintColor: NSColor?
     private let fallbackMaterial: NSVisualEffectView.Material
-    private var glassRootView: NSView?
 
     public var rootView: Content {
         get { hostingView.rootView }
@@ -393,58 +361,14 @@ public final class KKGlassHostingController<Content: View>: NSViewController {
             tintColor: tintColor,
             fallbackMaterial: fallbackMaterial
         )
-        self.glassRootView = root
         self.view = root
-    }
-
-    public func updateGlass(
-        cornerRadius: CGFloat? = nil,
-        style: KKGlassStyle? = nil,
-        isInteractive: Bool? = nil,
-        tintColor: NSColor?? = nil
-    ) {
-        if #available(macOS 26.0, *), let glassView = glassRootView as? NSGlassEffectView {
-            if let cornerRadius {
-                glassView.cornerRadius = cornerRadius
-                glassView.wantsLayer = true
-                glassView.layer?.cornerRadius = cornerRadius
-                glassView.layer?.cornerCurve = .continuous
-                glassView.layer?.masksToBounds = cornerRadius > 0
-                hostingView.wantsLayer = true
-                hostingView.layer?.cornerRadius = cornerRadius
-                hostingView.layer?.cornerCurve = .continuous
-                hostingView.layer?.masksToBounds = cornerRadius > 0
-            }
-            if let style { glassView.style = style.appKitStyle }
-            if let tintColor { glassView.tintColor = tintColor }
-            if #available(macOS 27.0, *), let isInteractive {
-                glassView.effectIsInteractive = isInteractive
-            }
-        }
     }
 }
 
-// MARK: - Legacy Floating Overlay Backdrop (Preserved for macOS 14/15 & Backward Compatibility)
+// MARK: - Rounded Mask Helper (macOS 14/15 NSVisualEffectView Fallback)
 
-public struct KKVisualEffectView: NSViewRepresentable {
-    public let material: NSVisualEffectView.Material
-    public let blendingMode: NSVisualEffectView.BlendingMode
-    public let state: NSVisualEffectView.State
-    public let cornerRadius: CGFloat?
-
-    public init(
-        material: NSVisualEffectView.Material = .hudWindow,
-        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow,
-        state: NSVisualEffectView.State = .active,
-        cornerRadius: CGFloat? = nil
-    ) {
-        self.material = material
-        self.blendingMode = blendingMode
-        self.state = state
-        self.cornerRadius = cornerRadius
-    }
-
-    public static func roundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+enum KKVisualEffectView {
+    static func roundedMaskImage(cornerRadius: CGFloat) -> NSImage {
         let radius = max(1, cornerRadius)
         let edge = radius * 2.0 + 2.0
         let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
@@ -456,195 +380,9 @@ public struct KKVisualEffectView: NSViewRepresentable {
         image.resizingMode = .stretch
         return image
     }
-
-    public func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        configure(view)
-        return view
-    }
-
-    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        configure(nsView)
-    }
-
-    private func configure(_ view: NSVisualEffectView) {
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = state
-        if let radius = cornerRadius, radius > 0 {
-            view.wantsLayer = true
-            view.layer?.cornerRadius = radius
-            view.layer?.cornerCurve = .continuous
-            view.layer?.masksToBounds = true
-            view.maskImage = Self.roundedMaskImage(cornerRadius: radius)
-        } else {
-            view.maskImage = nil
-        }
-    }
-}
-
-// MARK: - SwiftUI Liquid Glass Primitives (Floating Panels & Controls ONLY — No Glass-on-Glass!)
-
-/// Lightweight layout wrapper retained for call-site compatibility.
-/// Deliberately avoids macOS 26 `GlassEffectContainer` morphing so adjacent controls stay crisp and never merge into blobs.
-public struct KKGlassControlGroup<Content: View>: View {
-    private let content: Content
-
-    public init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
-        _ = spacing
-        self.content = content()
-    }
-
-    public var body: some View {
-        content
-    }
-}
-
-/// Floating Liquid Glass container for standalone overlays (`HUDToast`, floating pills, floating panels).
-///
-/// - Important: NEVER use on main window data cards, tables, or list rows. No Glass-on-Glass!
-public struct KKGlassSurface<Content: View>: View {
-    public enum ShapeKind {
-        case capsule
-        case roundedRect(CGFloat)
-    }
-
-    private let shape: ShapeKind
-    private let interactive: Bool
-    private let style: KKGlassStyle
-    private let tint: Color?
-    private let content: Content
-
-    public init(
-        shape: ShapeKind = .roundedRect(KKSpace.radiusFloatingPanel),
-        interactive: Bool = false,
-        style: KKGlassStyle = .regular,
-        tint: Color? = nil,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.shape = shape
-        self.interactive = interactive
-        self.style = style
-        self.tint = tint
-        self.content = content()
-    }
-
-    public var body: some View {
-        switch shape {
-        case .capsule:
-            content.kkGlassCapsule(interactive: interactive, style: style, tint: tint)
-        case .roundedRect(let radius):
-            content.kkGlassCard(cornerRadius: radius, interactive: interactive, style: style, tint: tint)
-        }
-    }
-}
-
-private struct KKGlassCapsuleModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let interactive: Bool
-    let style: KKGlassStyle
-    let tint: Color?
-
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *), !reduceTransparency {
-            content.glassEffect(resolvedGlass, in: .capsule)
-        } else {
-            content
-                .background(
-                    Capsule()
-                        .fill(tint?.opacity(0.18) ?? KKTheme.surfaceBackground)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(tint?.opacity(0.35) ?? KKTheme.border, lineWidth: 1)
-                )
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private var resolvedGlass: Glass {
-        var glass = style.swiftUIGlass
-        if let tint {
-            glass = glass.tint(tint)
-        }
-        if interactive {
-            glass = glass.interactive()
-        }
-        return glass
-    }
-}
-
-private struct KKGlassCardModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let cornerRadius: CGFloat
-    let interactive: Bool
-    let style: KKGlassStyle
-    let tint: Color?
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *), !reduceTransparency {
-            content.glassEffect(resolvedGlass, in: shape)
-        } else {
-            content
-                .background(
-                    shape.fill(tint?.opacity(0.16) ?? KKTheme.surfaceBackground)
-                )
-                .overlay(
-                    shape.strokeBorder(tint?.opacity(0.32) ?? KKTheme.border, lineWidth: 1)
-                )
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private var resolvedGlass: Glass {
-        var glass = style.swiftUIGlass
-        if let tint {
-            glass = glass.tint(tint)
-        }
-        if interactive {
-            glass = glass.interactive()
-        }
-        return glass
-    }
 }
 
 public extension View {
-    /// Applies native macOS 26+ capsule Liquid Glass (`Glass.regular`/`.clear`, optional interactive & tint)
-    /// with automatic Reduce Transparency and macOS 14/15 fallback.
-    ///
-    /// - Important: ONLY for floating panels, HUD pills, and floating controls — NEVER on main window data cards/rows (No Glass-on-Glass!).
-    func kkGlassCapsule(
-        interactive: Bool = false,
-        style: KKGlassStyle = .regular,
-        tint: Color? = nil
-    ) -> some View {
-        modifier(KKGlassCapsuleModifier(interactive: interactive, style: style, tint: tint))
-    }
-
-    /// Applies native macOS 26+ continuous rounded-rectangle Liquid Glass with automatic Reduce Transparency and
-    /// macOS 14/15 fallback.
-    ///
-    /// - Important: ONLY for floating panels and overlays — NEVER on main window data cards, tables, or list rows (No Glass-on-Glass!).
-    func kkGlassCard(
-        cornerRadius: CGFloat = KKSpace.radiusFloatingPanel,
-        interactive: Bool = false,
-        style: KKGlassStyle = .regular,
-        tint: Color? = nil
-    ) -> some View {
-        modifier(KKGlassCardModifier(cornerRadius: cornerRadius, interactive: interactive, style: style, tint: tint))
-    }
-
-    /// Applies macOS 26+ soft scroll-edge refraction along the specified edges (no-op on macOS 14/15).
-    @ViewBuilder
-    func kkSoftScrollEdge(_ edges: Edge.Set = .top) -> some View {
-        if #available(macOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: edges)
-        } else {
-            self
-        }
-    }
-
     /// Pins a clean non-overlapping sub-bar (e.g. category/search strip) above a scrollable view
     /// so scrolled cards clip cleanly at the hairline divider and never bleed behind floating buttons.
     @ViewBuilder
@@ -987,39 +725,6 @@ public struct KKGlassPlatter<Content: View>: View {
                     lineWidth: 0.75
                 )
             )
-    }
-}
-
-/// Top page header: 18pt Semibold title + optional right-side controls (grouped in `KKGlassControlGroup`).
-/// Prefer `KKFloatingPageShell` for Dashboard detail views so titles align with the native sidebar toggle and scroll under.
-public struct KKPageHeader<Trailing: View>: View {
-    private let title: String
-    private let trailing: Trailing
-
-    public init(_ title: String, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
-        HStack(alignment: .center, spacing: KKSpace.md) {
-            Text(title)
-                .font(KKFont.title)
-                .foregroundStyle(KKTheme.textPrimary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: KKSpace.sm)
-            KKGlassControlGroup(spacing: KKSpace.sm) {
-                trailing
-            }
-        }
-    }
-}
-
-public extension KKPageHeader where Trailing == EmptyView {
-    init(_ title: String) {
-        self.title = title
-        self.trailing = EmptyView()
     }
 }
 
@@ -2071,6 +1776,13 @@ public enum KKFormat {
         "\(max(0, value)) RPM"
     }
 
+    private static let relativeDateFormatterLock = NSLock()
+    private static let relativeDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
     /// Relative timestamp in Chinese (`刚刚`, `3 分钟前`, `04-12 14:22`)
     public static func relativeTime(_ timestamp: TimeInterval) -> String {
         let now = Date().timeIntervalSince1970
@@ -2078,8 +1790,8 @@ public enum KKFormat {
         if diff < 60 { return "刚刚" }
         if diff < 3600 { return "\(diff / 60) 分钟前" }
         if diff < 86_400 { return "\(diff / 3600) 小时前" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: Date(timeIntervalSince1970: timestamp))
+        relativeDateFormatterLock.lock()
+        defer { relativeDateFormatterLock.unlock() }
+        return relativeDateFormatter.string(from: Date(timeIntervalSince1970: timestamp))
     }
 }

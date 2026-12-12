@@ -75,10 +75,56 @@ public final class CaffeinateModule: ObservableObject, KKModule {
     @Published public private(set) var activeLabel: String = "未开启"
 
     /// Low-battery auto-deactivation threshold (default `< 20%` on unplugged battery power, per `KeepingYouAwake`).
-    public var lowBatteryAutoProtectionEnabled: Bool = true
-    public var lowBatteryThresholdPercent: Int = 20
+    public var lowBatteryAutoProtectionEnabled: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _lowBatteryAutoProtectionEnabled
+        }
+        set {
+            stateLock.lock()
+            _lowBatteryAutoProtectionEnabled = newValue
+            stateLock.unlock()
+        }
+    }
+
+    public var lowBatteryThresholdPercent: Int {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _lowBatteryThresholdPercent
+        }
+        set {
+            stateLock.lock()
+            _lowBatteryThresholdPercent = newValue
+            stateLock.unlock()
+        }
+    }
+
+    private final class WeakPowerSourceBox {
+        private let lock = NSLock()
+        private weak var target: CaffeinateModule?
+
+        init(_ target: CaffeinateModule) {
+            self.target = target
+        }
+
+        func get() -> CaffeinateModule? {
+            lock.lock()
+            defer { lock.unlock() }
+            return target
+        }
+
+        func clear() {
+            lock.lock()
+            target = nil
+            lock.unlock()
+        }
+    }
 
     private let stateLock = NSLock()
+    private var _lowBatteryAutoProtectionEnabled: Bool = true
+    private var _lowBatteryThresholdPercent: Int = 20
     private var assertionID: IOPMAssertionID = 0
     private var hasAssertion: Bool = false
     private var caffeinateProcess: Process?
@@ -88,6 +134,8 @@ public final class CaffeinateModule: ObservableObject, KKModule {
     private var countdownTimer: DispatchSourceTimer?
     private var batteryWatchdogTimer: DispatchSourceTimer?
     private var powerSourceRunLoopSource: CFRunLoopSource?
+    private var powerSourceCallbackBox: WeakPowerSourceBox?
+    private var powerSourceContextPtr: UnsafeMutableRawPointer?
     private var appTerminateObserver: NSObjectProtocol?
     private let timerQueue = DispatchQueue(label: "com.kang.kktool.caffeinate", qos: .utility)
 
@@ -105,14 +153,34 @@ public final class CaffeinateModule: ObservableObject, KKModule {
         if let obs = appTerminateObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-        deactivate()
-    }
-
-    /// True when the paired `/usr/bin/caffeinate -w <pid>` watchdog process is actively running.
-    public var isWatchdogProcessRunning: Bool {
         stateLock.lock()
-        defer { stateLock.unlock() }
-        return caffeinateProcess?.isRunning == true
+        releaseAssertionLocked()
+        cancelTimersLocked()
+        let source = powerSourceRunLoopSource
+        let box = powerSourceCallbackBox
+        let boxPtr = powerSourceContextPtr
+        powerSourceRunLoopSource = nil
+        powerSourceCallbackBox = nil
+        powerSourceContextPtr = nil
+        stateLock.unlock()
+
+        box?.clear()
+        if let source {
+            let cleanup = {
+                CFRunLoopSourceInvalidate(source)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                if let boxPtr {
+                    Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
+                }
+            }
+            if Thread.isMainThread {
+                cleanup()
+            } else {
+                DispatchQueue.main.async(execute: cleanup)
+            }
+        } else if let boxPtr {
+            Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
+        }
     }
 
     // MARK: - KKModule Lifecycle
@@ -285,7 +353,8 @@ public final class CaffeinateModule: ObservableObject, KKModule {
 
         removePowerSourceObserver()
 
-        publishOnMain {
+        publishOnMain { [weak self] in
+            guard let self else { return }
             self.isActive = false
             self.expiresAt = nil
             self.remainingSeconds = nil
@@ -447,14 +516,15 @@ public final class CaffeinateModule: ObservableObject, KKModule {
     /// Accepts an optional `snapshotOverride` for deterministic unit testing on desktop Macs without batteries.
     @discardableResult
     public func evaluateLowBatteryProtection(snapshotOverride: BatteryPowerSnapshot? = nil) -> Bool {
-        guard lowBatteryAutoProtectionEnabled else { return false }
-
         stateLock.lock()
+        let protectionEnabled = _lowBatteryAutoProtectionEnabled
         let activeNow = hasAssertion
+        let rawThreshold = _lowBatteryThresholdPercent
         stateLock.unlock()
-        guard activeNow else { return false }
 
-        let threshold = max(5, min(80, lowBatteryThresholdPercent))
+        guard protectionEnabled, activeNow else { return false }
+
+        let threshold = max(5, min(80, rawThreshold))
         let snap = snapshotOverride ?? Self.currentBatteryPowerSnapshot()
         guard Self.shouldAutoDeactivateForLowBattery(snap, thresholdPercent: threshold) else {
             return false
@@ -512,17 +582,40 @@ public final class CaffeinateModule: ObservableObject, KKModule {
     }
 
     private func installPowerSourceObserver() {
-        let block = {
-            guard self.powerSourceRunLoopSource == nil else { return }
-            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let block = { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            guard self.hasAssertion, self.powerSourceRunLoopSource == nil else {
+                self.stateLock.unlock()
+                return
+            }
+            let box = WeakPowerSourceBox(self)
+            let boxPtr = Unmanaged.passRetained(box).toOpaque()
+            self.stateLock.unlock()
+
             let callback: IOPowerSourceCallbackType = { context in
                 guard let context else { return }
-                let module = Unmanaged<CaffeinateModule>.fromOpaque(context).takeUnretainedValue()
+                let box = Unmanaged<WeakPowerSourceBox>.fromOpaque(context).takeUnretainedValue()
+                guard let module = box.get() else { return }
                 _ = module.evaluateLowBatteryProtection()
             }
-            if let source = IOPSNotificationCreateRunLoopSource(callback, selfPtr)?.takeRetainedValue() {
-                CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
-                self.powerSourceRunLoopSource = source
+            if let source = IOPSNotificationCreateRunLoopSource(callback, boxPtr)?.takeRetainedValue() {
+                self.stateLock.lock()
+                if self.hasAssertion && self.powerSourceRunLoopSource == nil {
+                    self.powerSourceRunLoopSource = source
+                    self.powerSourceCallbackBox = box
+                    self.powerSourceContextPtr = boxPtr
+                    self.stateLock.unlock()
+                    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+                } else {
+                    self.stateLock.unlock()
+                    box.clear()
+                    CFRunLoopSourceInvalidate(source)
+                    Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
+                }
+            } else {
+                box.clear()
+                Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
             }
         }
         if Thread.isMainThread {
@@ -533,15 +626,34 @@ public final class CaffeinateModule: ObservableObject, KKModule {
     }
 
     private func removePowerSourceObserver() {
-        let block = {
-            guard let source = self.powerSourceRunLoopSource else { return }
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
-            self.powerSourceRunLoopSource = nil
+        stateLock.lock()
+        let source = powerSourceRunLoopSource
+        let box = powerSourceCallbackBox
+        let boxPtr = powerSourceContextPtr
+        powerSourceRunLoopSource = nil
+        powerSourceCallbackBox = nil
+        powerSourceContextPtr = nil
+        stateLock.unlock()
+
+        box?.clear()
+        guard let source else {
+            if let boxPtr {
+                Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
+            }
+            return
+        }
+
+        let cleanup = {
+            CFRunLoopSourceInvalidate(source)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            if let boxPtr {
+                Unmanaged<WeakPowerSourceBox>.fromOpaque(boxPtr).release()
+            }
         }
         if Thread.isMainThread {
-            block()
+            cleanup()
         } else {
-            DispatchQueue.main.async(execute: block)
+            DispatchQueue.main.async(execute: cleanup)
         }
     }
 
@@ -558,15 +670,27 @@ public final class CaffeinateModule: ObservableObject, KKModule {
             guard let self else { return }
             let rem = Int(ceil(target.timeIntervalSinceNow))
             if rem <= 0 {
-                self.deactivate()
+                self.stateLock.lock()
+                let stillMatches = self.hasAssertion && self.lockedExpiresAt == target
+                self.stateLock.unlock()
+                if stillMatches {
+                    self.deactivate()
+                }
             } else {
                 self.stateLock.lock()
-                if self.hasAssertion && self.lockedExpiresAt == target {
+                let stillMatches = self.hasAssertion && self.lockedExpiresAt == target
+                if stillMatches {
                     self.lockedRemainingSeconds = rem
                 }
                 self.stateLock.unlock()
+                guard stillMatches else { return }
                 let label = Self.formatStatusLabel(isActive: true, remainingSeconds: rem)
-                self.publishOnMain {
+                self.publishOnMain { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.lock()
+                    let activeMatch = self.hasAssertion && self.lockedExpiresAt == target
+                    self.stateLock.unlock()
+                    guard activeMatch else { return }
                     self.remainingSeconds = rem
                     self.activeLabel = label
                 }

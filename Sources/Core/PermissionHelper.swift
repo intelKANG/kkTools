@@ -114,9 +114,9 @@ public final class PermissionHelper: ObservableObject {
             .appendingPathComponent("kkToolsFinder.appex").path
         let ok = await Task.detached(priority: .utility) { () -> Bool in
             if let path = appexPath, FileManager.default.fileExists(atPath: path) {
-                _ = Self.runCommand("/usr/bin/pluginkit", args: ["-a", path])
+                _ = SubprocessRunner.run("/usr/bin/pluginkit", arguments: ["-a", path], timeout: 10)
             }
-            let res = Self.runCommand("/usr/bin/pluginkit", args: ["-e", "use", "-i", Self.finderExtensionBundleID])
+            let res = SubprocessRunner.run("/usr/bin/pluginkit", arguments: ["-e", "use", "-i", Self.finderExtensionBundleID], timeout: 10)
             return res.exitCode == 0
         }.value
 
@@ -129,31 +129,42 @@ public final class PermissionHelper: ObservableObject {
     /// Check FinderSync registration status via `pluginkit -m -i com.kang.kktool.findersync`.
     public nonisolated static func queryFinderExtensionState() async -> (installed: Bool, enabled: Bool) {
         await Task.detached(priority: .utility) {
-            let res = runCommand("/usr/bin/pluginkit", args: ["-m", "-i", finderExtensionBundleID])
-            let output = res.stdout
-            let lines = output.components(separatedBy: .newlines).filter { $0.contains(finderExtensionBundleID) }
-            guard let line = lines.first else {
-                let controllerEnabled = FIFinderSyncController.isExtensionEnabled
-                return (controllerEnabled, controllerEnabled)
-            }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let enabled = trimmed.hasPrefix("+") || FIFinderSyncController.isExtensionEnabled
-            return (true, enabled)
+            let res = SubprocessRunner.run("/usr/bin/pluginkit", arguments: ["-m", "-i", finderExtensionBundleID], timeout: 10)
+            return parseFinderExtensionState(
+                pluginkitOutput: res.stdout,
+                controllerEnabled: FIFinderSyncController.isExtensionEnabled
+            )
         }.value
+    }
+
+    /// Pure parser for `pluginkit -m -i` output checking all matching lines for an enabled (`+`) entry.
+    public nonisolated static func parseFinderExtensionState(
+        pluginkitOutput: String,
+        controllerEnabled: Bool
+    ) -> (installed: Bool, enabled: Bool) {
+        let lines = pluginkitOutput.components(separatedBy: .newlines).filter { $0.contains(finderExtensionBundleID) }
+        guard !lines.isEmpty else {
+            return (controllerEnabled, controllerEnabled)
+        }
+        let anyEnabled = lines.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("+") }
+        return (true, anyEnabled || controllerEnabled)
     }
 
     /// Non-prompting check of Automation permission for Microsoft Edge.
     public nonisolated static func queryEdgeAutomationStatus() async -> PermissionStatus {
         await Task.detached(priority: .utility) {
-            guard let target = NSAppleEventDescriptor(bundleIdentifier: edgeBundleID).aeDesc else {
+            let descriptor = NSAppleEventDescriptor(bundleIdentifier: edgeBundleID)
+            guard let target = descriptor.aeDesc else {
                 return .notDetermined
             }
-            let status = AEDeterminePermissionToAutomateTarget(
-                target,
-                typeWildCard,
-                typeWildCard,
-                false
-            )
+            let status = withExtendedLifetime(descriptor) {
+                AEDeterminePermissionToAutomateTarget(
+                    target,
+                    typeWildCard,
+                    typeWildCard,
+                    false
+                )
+            }
             switch status {
             case noErr:
                 return .granted
@@ -166,54 +177,5 @@ public final class PermissionHelper: ObservableObject {
                 return .notDetermined
             }
         }.value
-    }
-
-    /// Executes a command while draining stdout and stderr concurrently before `waitUntilExit()`
-    /// so outputs exceeding the 64KB POSIX pipe buffer can never deadlock.
-    private nonisolated static func runCommand(_ path: String, args: [String]) -> (exitCode: Int32, stdout: String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: path)
-        proc.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        do {
-            try proc.run()
-        } catch {
-            try? outPipe.fileHandleForReading.close()
-            try? outPipe.fileHandleForWriting.close()
-            try? errPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForWriting.close()
-            return (-1, "")
-        }
-
-        try? outPipe.fileHandleForWriting.close()
-        try? errPipe.fileHandleForWriting.close()
-
-        let outHandle = outPipe.fileHandleForReading
-        let errHandle = errPipe.fileHandleForReading
-        var outData = Data()
-        let group = DispatchGroup()
-
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            outData = outHandle.readDataToEndOfFile()
-            try? outHandle.close()
-            group.leave()
-        }
-
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            _ = errHandle.readDataToEndOfFile()
-            try? errHandle.close()
-            group.leave()
-        }
-
-        proc.waitUntilExit()
-        group.wait()
-
-        return (proc.terminationStatus, String(data: outData, encoding: .utf8) ?? "")
     }
 }

@@ -30,6 +30,12 @@ public final class ClipboardPanelController: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    deinit {
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
     public var isVisible: Bool {
         panel?.isVisible ?? false
     }
@@ -113,6 +119,11 @@ public final class ClipboardPanelController: NSObject, NSWindowDelegate {
         newPanel.invalidateShadow()
         DispatchQueue.main.async { [weak relay] in
             relay?.onFocusSearch?()
+        }
+
+        if let existingMonitor = localKeyMonitor {
+            NSEvent.removeMonitor(existingMonitor)
+            localKeyMonitor = nil
         }
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -237,7 +248,6 @@ private struct ClipboardSpotlightView: View {
     @State private var filter: ClipboardFilter = .all
     @State private var selectedIndex: Int = 0
     @State private var results: [ClipboardItem] = []
-    @State private var hoveredRowID: Int64?
     @State private var showingNewSnippet = false
     @State private var editingSnippetItem: ClipboardItem?
     @State private var confirmingDeletePinned: ClipboardItem?
@@ -353,11 +363,20 @@ private struct ClipboardSpotlightView: View {
                         ScrollView {
                             LazyVStack(spacing: 2) {
                                 ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
-                                    spotlightRow(
-                                        item,
-                                        index: idx,
+                                    ClipboardSpotlightRowView(
+                                        item: item,
                                         isSelected: idx == selectedIndex,
-                                        isHovered: hoveredRowID == item.id
+                                        onSelect: {
+                                            selectedIndex = idx
+                                        },
+                                        onDoubleClick: {
+                                            selectedIndex = idx
+                                            copySelected(plainTextOnly: false)
+                                        },
+                                        onPaste: {
+                                            selectedIndex = idx
+                                            pasteSelected(plainTextOnly: false)
+                                        }
                                     )
                                     .id(idx)
                                 }
@@ -473,115 +492,6 @@ private struct ClipboardSpotlightView: View {
         } message: {
             let label = confirmingDeletePinned?.snippetTitle ?? confirmingDeletePinned?.previewText ?? ""
             Text("将永久删除置顶片段「\(label.prefix(24))」，无法撤销。")
-        }
-    }
-
-    @ViewBuilder
-    private func leadingItemBadge(for item: ClipboardItem, isSelected: Bool) -> some View {
-        if let swatchColor = item.parsedHexColor {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color(nsColor: swatchColor))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
-                )
-                .frame(width: 14, height: 14)
-                .frame(width: 16)
-        } else if item.contentType == .file,
-                  let firstPath = item.filePaths.first,
-                  FileManager.default.fileExists(atPath: firstPath) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: firstPath))
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 15, height: 15)
-                .frame(width: 16)
-        } else {
-            Image(systemName: iconName(for: item))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isSelected ? KKTheme.accent : KKTheme.textSecondary)
-                .frame(width: 16)
-        }
-    }
-
-    private func spotlightRow(
-        _ item: ClipboardItem,
-        index: Int,
-        isSelected: Bool,
-        isHovered: Bool
-    ) -> some View {
-        HStack(spacing: KKSpace.sm) {
-            Button {
-                selectedIndex = index
-            } label: {
-                HStack(spacing: KKSpace.sm) {
-                    leadingItemBadge(for: item, isSelected: isSelected)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.previewText.replacingOccurrences(of: "\n", with: " "))
-                            .font(KKFont.body)
-                            .foregroundStyle(KKTheme.textPrimary)
-                            .lineLimit(1)
-                        HStack(spacing: KKSpace.xs) {
-                            if !item.sourceApp.isEmpty {
-                                Text(item.sourceApp)
-                                    .lineLimit(1)
-                            }
-                            Text("·")
-                            Text(KKFormat.relativeTime(item.createdAt.timeIntervalSince1970))
-                        }
-                        .font(KKFont.metaNumeric)
-                        .foregroundStyle(KKTheme.textTertiary)
-                    }
-
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .simultaneousGesture(
-                TapGesture(count: 2).onEnded {
-                    selectedIndex = index
-                    copySelected(plainTextOnly: false)
-                }
-            )
-
-            if isHovered || isSelected {
-                Button {
-                    selectedIndex = index
-                    pasteSelected(plainTextOnly: false)
-                } label: {
-                    Text("粘贴")
-                        .lineLimit(1)
-                }
-                .buttonStyle(KKPrimaryButtonStyle())
-                .controlSize(.small)
-                .help("粘贴到上一个应用 (↩)")
-            } else if item.isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(KKTheme.accent)
-            }
-        }
-        .padding(.horizontal, KKSpace.sm)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: KKSpace.radiusInner, style: .continuous)
-                .fill(isSelected ? KKTheme.accent.opacity(0.16) : (isHovered ? KKTheme.glassPlatterHover : Color.clear))
-        )
-        .onHover { hovering in
-            if hovering {
-                hoveredRowID = item.id
-            } else if hoveredRowID == item.id {
-                hoveredRowID = nil
-            }
-        }
-    }
-
-    private func iconName(for item: ClipboardItem) -> String {
-        switch item.contentType {
-        case .text: return item.isPinned ? "bookmark" : "doc.text"
-        case .image: return "photo"
-        case .file: return "doc"
         }
     }
 
@@ -844,13 +754,14 @@ public struct ClipboardView: View {
                     .frame(width: 14, height: 14)
                     .frame(width: 16)
             } else if item.contentType == .file,
-                      let firstPath = item.filePaths.first,
-                      FileManager.default.fileExists(atPath: firstPath) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: firstPath))
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 15, height: 15)
-                    .frame(width: 16)
+                      let firstPath = item.filePaths.first {
+                ClipboardFileBadgeIcon(
+                    path: firstPath,
+                    size: 15,
+                    fallbackSymbol: "doc",
+                    fallbackColor: isSelected ? KKTheme.accent : KKTheme.textSecondary
+                )
+                .frame(width: 16)
             } else {
                 Image(systemName: item.contentType == .image ? "photo" : (item.contentType == .file ? "doc" : (item.isPinned ? "bookmark" : "doc.text")))
                     .font(.system(size: 12, weight: .medium))
@@ -912,6 +823,268 @@ public struct ClipboardView: View {
 
 // MARK: - Shared Subcomponents
 
+private final class ClipboardPreviewImageCache: @unchecked Sendable {
+    static let shared = ClipboardPreviewImageCache()
+    private let cache = NSCache<NSString, NSImage>()
+
+    private init() {
+        cache.countLimit = 48
+    }
+
+    func image(forPath path: String) -> NSImage? {
+        cache.object(forKey: path as NSString)
+    }
+
+    func store(_ image: NSImage, forPath path: String) {
+        cache.setObject(image, forKey: path as NSString)
+    }
+}
+
+private final class ClipboardFileMetadataBox: NSObject {
+    let exists: Bool
+    let icon: NSImage?
+
+    init(exists: Bool, icon: NSImage?) {
+        self.exists = exists
+        self.icon = icon
+    }
+}
+
+private final class ClipboardFileMetadataCache: @unchecked Sendable {
+    static let shared = ClipboardFileMetadataCache()
+    private let cache = NSCache<NSString, ClipboardFileMetadataBox>()
+
+    private init() {
+        cache.countLimit = 256
+    }
+
+    func cached(forPath path: String) -> (exists: Bool, icon: NSImage?)? {
+        guard let box = cache.object(forKey: path as NSString) else { return nil }
+        return (box.exists, box.icon)
+    }
+
+    func load(path: String) async -> (exists: Bool, icon: NSImage?) {
+        if let hit = cached(forPath: path) {
+            return hit
+        }
+        let result: (exists: Bool, icon: NSImage?) = await Task.detached(priority: .utility) {
+            let exists = FileManager.default.fileExists(atPath: path)
+            let icon = exists ? NSWorkspace.shared.icon(forFile: path) : nil
+            return (exists, icon)
+        }.value
+        cache.setObject(ClipboardFileMetadataBox(exists: result.exists, icon: result.icon), forKey: path as NSString)
+        return result
+    }
+}
+
+private struct ClipboardFileBadgeIcon: View {
+    let path: String
+    let size: CGFloat
+    let fallbackSymbol: String
+    let fallbackColor: Color
+
+    @State private var metadata: (exists: Bool, icon: NSImage?)?
+
+    var body: some View {
+        Group {
+            if let icon = (metadata ?? ClipboardFileMetadataCache.shared.cached(forPath: path))?.icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: size, height: size)
+            } else {
+                Image(systemName: fallbackSymbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(fallbackColor)
+            }
+        }
+        .task(id: path) {
+            if let hit = ClipboardFileMetadataCache.shared.cached(forPath: path) {
+                metadata = hit
+                return
+            }
+            metadata = await ClipboardFileMetadataCache.shared.load(path: path)
+        }
+    }
+}
+
+private struct ClipboardSpotlightRowView: View {
+    let item: ClipboardItem
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onDoubleClick: () -> Void
+    let onPaste: () -> Void
+
+    @State private var isHovered = false
+
+    private var fallbackSymbol: String {
+        switch item.contentType {
+        case .text: return item.isPinned ? "bookmark" : "doc.text"
+        case .image: return "photo"
+        case .file: return "doc"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: KKSpace.sm) {
+            Button(action: onSelect) {
+                HStack(spacing: KKSpace.sm) {
+                    leadingBadge
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.previewText.replacingOccurrences(of: "\n", with: " "))
+                            .font(KKFont.body)
+                            .foregroundStyle(KKTheme.textPrimary)
+                            .lineLimit(1)
+                        HStack(spacing: KKSpace.xs) {
+                            if !item.sourceApp.isEmpty {
+                                Text(item.sourceApp)
+                                    .lineLimit(1)
+                            }
+                            Text("·")
+                            Text(KKFormat.relativeTime(item.createdAt.timeIntervalSince1970))
+                        }
+                        .font(KKFont.metaNumeric)
+                        .foregroundStyle(KKTheme.textTertiary)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    onDoubleClick()
+                }
+            )
+
+            if isHovered || isSelected {
+                Button(action: onPaste) {
+                    Text("粘贴")
+                        .lineLimit(1)
+                }
+                .buttonStyle(KKPrimaryButtonStyle())
+                .controlSize(.small)
+                .help("粘贴到上一个应用 (↩)")
+            } else if item.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(KKTheme.accent)
+            }
+        }
+        .padding(.horizontal, KKSpace.sm)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: KKSpace.radiusInner, style: .continuous)
+                .fill(isSelected ? KKTheme.accent.opacity(0.16) : (isHovered ? KKTheme.glassPlatterHover : Color.clear))
+        )
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    @ViewBuilder
+    private var leadingBadge: some View {
+        if let swatchColor = item.parsedHexColor {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color(nsColor: swatchColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
+                )
+                .frame(width: 14, height: 14)
+                .frame(width: 16)
+        } else if item.contentType == .file, let firstPath = item.filePaths.first {
+            ClipboardFileBadgeIcon(
+                path: firstPath,
+                size: 15,
+                fallbackSymbol: "doc",
+                fallbackColor: isSelected ? KKTheme.accent : KKTheme.textSecondary
+            )
+            .frame(width: 16)
+        } else {
+            Image(systemName: fallbackSymbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isSelected ? KKTheme.accent : KKTheme.textSecondary)
+                .frame(width: 16)
+        }
+    }
+}
+
+private struct ClipboardPreviewFileRowView: View {
+    let path: String
+
+    @State private var metadata: (exists: Bool, icon: NSImage?)?
+
+    private var resolved: (exists: Bool, icon: NSImage?) {
+        metadata ?? ClipboardFileMetadataCache.shared.cached(forPath: path) ?? (true, nil)
+    }
+
+    var body: some View {
+        let info = resolved
+        HStack(spacing: KKSpace.sm) {
+            if info.exists, let icon = info.icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 18, height: 18)
+            } else if info.exists {
+                Image(systemName: "doc")
+                    .font(.system(size: 12))
+                    .foregroundStyle(KKTheme.textSecondary)
+                    .frame(width: 18, height: 18)
+            } else {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(KKTheme.statusWarning)
+                    .frame(width: 18, height: 18)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(URL(fileURLWithPath: path).lastPathComponent)
+                    .font(KKFont.bodyMedium)
+                    .foregroundStyle(info.exists ? KKTheme.textPrimary : KKTheme.textSecondary)
+                    .lineLimit(1)
+                Text(path)
+                    .font(KKFont.monoMeta)
+                    .foregroundStyle(KKTheme.textTertiary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 4)
+
+            if info.exists {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                } label: {
+                    Image(systemName: "arrow.right.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KKTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("在访达中显示")
+                .accessibilityLabel("在访达中显示")
+            } else {
+                Text("已移除")
+                    .font(KKFont.meta)
+                    .foregroundStyle(KKTheme.statusWarning)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .task(id: path) {
+            if let hit = ClipboardFileMetadataCache.shared.cached(forPath: path) {
+                metadata = hit
+                return
+            }
+            metadata = await ClipboardFileMetadataCache.shared.load(path: path)
+        }
+    }
+}
+
 private enum ClipboardFilter: String, CaseIterable, Identifiable {
     case all = "全部"
     case pinned = "置顶"
@@ -945,16 +1118,11 @@ private struct ClipboardItemPreviewPane: View {
     let onDelete: () -> Void
 
     @State private var useMonospace: Bool = false
+    @State private var loadedImage: NSImage? = nil
+    @State private var isLoadingImage: Bool = false
 
-    private var loadedImage: NSImage? {
-        guard item.contentType == .image else { return nil }
-        if let fullPath = item.imagePath, let img = NSImage(contentsOfFile: fullPath) {
-            return img
-        }
-        if let thumbPath = item.thumbnailPath, let img = NSImage(contentsOfFile: thumbPath) {
-            return img
-        }
-        return nil
+    private var imageTaskID: String {
+        "\(item.id):\(item.imagePath ?? ""):\(item.thumbnailPath ?? "")"
     }
 
     private var imageDimensionLabel: String? {
@@ -1095,6 +1263,10 @@ private struct ClipboardItemPreviewPane: View {
                                     RoundedRectangle(cornerRadius: KKSpace.radiusGroup, style: .continuous)
                                         .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
                                 )
+                        } else if isLoadingImage {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity, minHeight: 120)
                         } else {
                             Text("图片文件不可用")
                                 .font(KKFont.meta)
@@ -1104,57 +1276,10 @@ private struct ClipboardItemPreviewPane: View {
                         KKGlassPlatter(cornerRadius: KKSpace.radiusInner, padding: 0) {
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(item.filePaths.enumerated()), id: \.element) { idx, path in
-                                    let exists = FileManager.default.fileExists(atPath: path)
                                     if idx > 0 {
                                         KKHairlineDivider(leadingInset: 36)
                                     }
-                                    HStack(spacing: KKSpace.sm) {
-                                        if exists {
-                                            Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-                                                .resizable()
-                                                .interpolation(.high)
-                                                .frame(width: 18, height: 18)
-                                        } else {
-                                            Image(systemName: "exclamationmark.triangle")
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(KKTheme.statusWarning)
-                                                .frame(width: 18, height: 18)
-                                        }
-
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(URL(fileURLWithPath: path).lastPathComponent)
-                                                .font(KKFont.bodyMedium)
-                                                .foregroundStyle(exists ? KKTheme.textPrimary : KKTheme.textSecondary)
-                                                .lineLimit(1)
-                                            Text(path)
-                                                .font(KKFont.monoMeta)
-                                                .foregroundStyle(KKTheme.textTertiary)
-                                                .textSelection(.enabled)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                        }
-
-                                        Spacer(minLength: 4)
-
-                                        if exists {
-                                            Button {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                            } label: {
-                                                Image(systemName: "arrow.right.circle")
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(KKTheme.textSecondary)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .help("在访达中显示")
-                                            .accessibilityLabel("在访达中显示")
-                                        } else {
-                                            Text("已移除")
-                                                .font(KKFont.meta)
-                                                .foregroundStyle(KKTheme.statusWarning)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
+                                    ClipboardPreviewFileRowView(path: path)
                                 }
                             }
                         }
@@ -1235,6 +1360,42 @@ private struct ClipboardItemPreviewPane: View {
             .padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: imageTaskID) {
+            guard item.contentType == .image else {
+                loadedImage = nil
+                isLoadingImage = false
+                return
+            }
+            let primaryPath = item.imagePath
+            let fallbackPath = item.thumbnailPath
+            if let path = primaryPath, let cached = ClipboardPreviewImageCache.shared.image(forPath: path) {
+                loadedImage = cached
+                isLoadingImage = false
+                return
+            }
+            if let path = fallbackPath, let cached = ClipboardPreviewImageCache.shared.image(forPath: path) {
+                loadedImage = cached
+                isLoadingImage = false
+                return
+            }
+            loadedImage = nil
+            isLoadingImage = true
+            let decoded: (NSImage, String)? = await Task.detached(priority: .userInitiated) {
+                if let fullPath = primaryPath, let img = NSImage(contentsOfFile: fullPath) {
+                    return (img, fullPath)
+                }
+                if let thumbPath = fallbackPath, let img = NSImage(contentsOfFile: thumbPath) {
+                    return (img, thumbPath)
+                }
+                return nil
+            }.value
+            guard !Task.isCancelled else { return }
+            isLoadingImage = false
+            if let (img, path) = decoded {
+                ClipboardPreviewImageCache.shared.store(img, forPath: path)
+                loadedImage = img
+            }
+        }
     }
 }
 

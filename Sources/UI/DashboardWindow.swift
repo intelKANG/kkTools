@@ -141,10 +141,11 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
-    /// Orders out DashboardWindow cleanly before screen capture / OCR / QR / Color Picker
-    /// so the 920×640 Dashboard window never occludes the desktop target underneath.
+    /// Closes DashboardWindow cleanly before screen capture / OCR / QR / Color Picker
+    /// so the 920×640 Dashboard window never occludes the desktop target underneath
+    /// and the 0% idle GPU contract holds after capture completes.
     private func hideTemporarilyForCapture(then action: @escaping () -> Void) {
-        window?.orderOut(nil)
+        window?.close()
         NSApp.setActivationPolicy(.accessory)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             action()
