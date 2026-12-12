@@ -4,21 +4,62 @@ import SwiftUI
 public struct ThermalView: View {
     @ObservedObject private var module: ThermalFanModule
 
-    private enum ControlTab: String, CaseIterable, Identifiable {
-        case smart = "省心"
-        case auto = "自动"
-        case curve = "曲线"
-        case preset = "预设"
-        case constant = "恒定"
+    private enum ControlTab: String, CaseIterable, Identifiable, Hashable {
+        case smart = "智能静音"
+        case auto = "系统自动"
+        case curve = "温控曲线"
+        case preset = "预设档位"
+        case constant = "固定转速"
 
         var id: String { rawValue }
     }
 
-    private enum CurveRightPaneMode: String, CaseIterable, Identifiable {
+    private enum CurveRightPaneMode: String, CaseIterable, Identifiable, Hashable {
         case summary = "常用参数"
         case points = "精确点位"
 
         var id: String { rawValue }
+    }
+
+    private struct FanTargetOption: Identifiable, Hashable {
+        let index: Int?
+        let title: String
+
+        var id: Int { index ?? -1 }
+    }
+
+    private enum ScheduleFallbackOption: String, CaseIterable, Identifiable, Hashable {
+        case smartSilent = "智能静音"
+        case auto = "系统自动"
+        case sensorCurve = "温控曲线"
+
+        var id: String { rawValue }
+
+        var mode: FanControlMode {
+            switch self {
+            case .smartSilent: return .smartSilent
+            case .auto: return .auto
+            case .sensorCurve: return .sensorCurve
+            }
+        }
+
+        static func from(_ mode: FanControlMode) -> ScheduleFallbackOption {
+            switch mode {
+            case .smartSilent: return .smartSilent
+            case .sensorCurve: return .sensorCurve
+            default: return .auto
+            }
+        }
+    }
+
+    private func displayModeLabel(_ mode: FanControlMode) -> String {
+        switch mode {
+        case .smartSilent: return "智能静音"
+        case .auto: return "系统自动"
+        case .sensorCurve: return "温控曲线"
+        case .constant: return "固定转速"
+        case .scheduled: return "定时调速"
+        }
     }
 
     private enum PendingFanToast {
@@ -111,7 +152,7 @@ public struct ThermalView: View {
                     KKStateBadge("写入中…", tone: .accent, showDot: true)
                 } else {
                     KKStateBadge(
-                        module.activeMode.displayName,
+                        displayModeLabel(module.activeMode),
                         tone: (module.activeMode == .smartSilent || module.activeMode == .auto) ? .success : .accent,
                         showDot: true
                     )
@@ -122,15 +163,7 @@ public struct ThermalView: View {
                 module.refreshNow()
             }
             .buttonStyle(KKSecondaryButtonStyle())
-
-            KKHelpPopoverButton(
-                title: "温控与防抖说明",
-                tips: [
-                    "省心托管在 64 °C 以下维持 1100 RPM 低噪运行，滑动窗口滤除 1–6 秒瞬时温度尖峰，持续负载平滑升速。",
-                    "持续高温达到安全阈值时自动满速接管，温度回落 8 °C 后恢复原模式。",
-                    "拖拽曲线控制点松手即生效；右键预设槽位可重命名或重置。"
-                ]
-            )
+            .disabled(!ThermalFanModule.deviceSupportsFanControl)
         } content: {
             ScrollViewReader { scrollProxy in
                 ScrollView {
@@ -140,7 +173,17 @@ public struct ThermalView: View {
                             .id("thermal-scroll-top")
 
                         VStack(alignment: .leading, spacing: KKSpace.lg) {
-                            KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
+                            if !ThermalFanModule.deviceSupportsFanControl {
+                                let model = ThermalFanModule.currentHardwareModel()
+                                let modelSuffix = model.isEmpty ? "" : "（\(model)）"
+                                alertBanner(
+                                    text: "已自动识别当前设备\(modelSuffix)无内置风扇，已禁用温控与风扇功能且不进行后台硬件轮询。",
+                                    tone: KKTheme.textSecondary,
+                                    icon: "fan.slash"
+                                )
+                            } else {
+                                KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
+                            }
 
                             if module.safetyOverrideActive, let reason = module.safetyOverrideReason {
                                 alertBanner(text: reason, tone: KKTheme.statusDanger, icon: "flame.fill")
@@ -172,10 +215,11 @@ public struct ThermalView: View {
                         }
                         .padding(.top, KKSpace.sm)
                         .padding(.horizontal, KKSpace.workspacePadding)
+                        .padding(.top, KKSpace.md)
                         .padding(.bottom, KKSpace.lg)
                     }
                 }
-                .kkSoftScrollEdge(.top)
+                .clipped()
                 .onAppear {
                     scrollProxy.scrollTo("thermal-scroll-top", anchor: .top)
                     DispatchQueue.main.async {
@@ -194,7 +238,9 @@ public struct ThermalView: View {
             }
         }
         .onAppear {
-            module.setUIActive(true)
+            if ThermalFanModule.deviceSupportsFanControl {
+                module.setUIActive(true)
+            }
             syncStateFromModule()
         }
         .onDisappear {
@@ -307,7 +353,7 @@ public struct ThermalView: View {
         switch pending {
         case .smart:
             if module.activeMode == .smartSilent {
-                HUDToast.shared.show("已开启省心托管 · 常驻无感静音", style: .success)
+                HUDToast.shared.show("已开启智能静音模式", style: .success)
             }
         case .auto:
             if module.activeMode == .auto {
@@ -388,10 +434,10 @@ public struct ThermalView: View {
                 detailColor: peakDetailColor
             )
             kpiTile(
-                label: "平滑控速温",
+                label: "控速温度",
                 valueText: liveSmoothedControlTemp.map { KKFormat.temperaturePrecise($0) } ?? "-- °C",
                 valueColor: KKTheme.accent,
-                detail: liveRawControlTemp.map { "实时 \(KKFormat.temperaturePrecise($0))" } ?? "平滑控速"
+                detail: liveRawControlTemp.map { "实时 \(KKFormat.temperaturePrecise($0))" } ?? "控速参考"
             )
             kpiTile(
                 label: "GPU 温度",
@@ -409,7 +455,7 @@ public struct ThermalView: View {
                 label: "当前风扇",
                 valueText: firstFan.map { KKFormat.rpm($0.actualRPM) } ?? "无风扇",
                 valueColor: KKTheme.textPrimary,
-                detail: firstFan.map { "\($0.rpmPercentage)% · \($0.controlMode.displayName)" } ?? "被动散热"
+                detail: firstFan.map { "\($0.rpmPercentage)% · \(displayModeLabel($0.controlMode))" } ?? "被动散热"
             )
         }
     }
@@ -477,19 +523,20 @@ public struct ThermalView: View {
                 KKSectionHeader("风扇状态与模式") {
                     HStack(spacing: KKSpace.sm) {
                         if spikeSuppressed {
-                            KKStateBadge("突发升温已过滤", tone: .warning)
+                            KKStateBadge("已过滤瞬时高温", tone: .warning)
                         }
 
                         if module.fans.count > 1 {
-                            Picker("", selection: $selectedFanIndex) {
-                                Text("全部风扇").tag(Optional<Int>.none)
-                                ForEach(module.fans) { fan in
-                                    Text(fan.name).tag(Optional<Int>.some(fan.index))
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: min(CGFloat((module.fans.count + 1) * 76), 280))
+                            let fanOptions = [FanTargetOption(index: nil, title: "全部风扇")]
+                                + module.fans.map { FanTargetOption(index: $0.index, title: $0.name) }
+                            let currentSelection = fanOptions.first(where: { $0.index == selectedFanIndex })
+                                ?? FanTargetOption(index: nil, title: "全部风扇")
+                            KKSegmentedControl(
+                                items: fanOptions,
+                                selection: currentSelection,
+                                onSelect: { selectedFanIndex = $0.index },
+                                title: { $0.title }
+                            )
                         } else if !module.hasFans {
                             KKStateBadge("无内置风扇", tone: .neutral)
                         }
@@ -552,120 +599,90 @@ public struct ThermalView: View {
 
                     KKHairlineDivider()
 
-                    // Mode selector bar + Single Deduplicated Smart/Auto CTA
+                    // Mode selector bar
                     HStack(spacing: KKSpace.sm) {
                         Text("控制模式")
                             .font(KKFont.body)
                             .foregroundStyle(KKTheme.textSecondary)
                             .lineLimit(1)
 
-                        Picker("", selection: userControlTabBinding) {
-                            ForEach(ControlTab.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(maxWidth: 330)
+                        KKSegmentedControl(
+                            items: ControlTab.allCases,
+                            selection: userControlTabBinding,
+                            title: { $0.rawValue }
+                        )
 
                         Spacer(minLength: KKSpace.xs)
-
-                        if isTargetInSystemAuto {
-                            Button("开启省心") {
-                                selectedControlTab = .smart
-                                requestActivateSmartSilent()
-                            }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .disabled(module.isApplyingFanChange)
-                        } else {
-                            Button("系统自动") {
-                                selectedControlTab = .auto
-                                requestRestoreSystemAuto()
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .disabled(module.isApplyingFanChange)
-                        }
                     }
 
-                    // Contextual mode controls
-                    switch selectedControlTab {
-                    case .smart:
-                        HStack(spacing: KKSpace.md) {
-                            HStack(spacing: 4) {
-                                Text("实时")
-                                    .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.textSecondary)
-                                Text(rawT.map { KKFormat.temperaturePrecise($0) } ?? "-- °C")
-                                    .font(KKFont.metaMediumNumeric)
-                                    .foregroundStyle(tempColor(rawT))
-                            }
+                    // Contextual mode controls (fixed minHeight prevents vertical page jumping across tabs)
+                    Group {
+                        switch selectedControlTab {
+                        case .smart:
+                            HStack(spacing: KKSpace.md) {
+                                HStack(spacing: 4) {
+                                    Text("实时")
+                                        .font(KKFont.meta)
+                                        .foregroundStyle(KKTheme.textSecondary)
+                                    Text(rawT.map { KKFormat.temperaturePrecise($0) } ?? "-- °C")
+                                        .font(KKFont.metaMediumNumeric)
+                                        .foregroundStyle(tempColor(rawT))
+                                }
 
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(KKTheme.textTertiary)
-
-                            HStack(spacing: 4) {
-                                Text("平滑控速")
-                                    .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.textSecondary)
-                                Text(smoothT.map { KKFormat.temperaturePrecise($0) } ?? "-- °C")
-                                    .font(KKFont.metaMediumNumeric)
-                                    .foregroundStyle(KKTheme.accent)
-                            }
-
-                            if let rpm = targetRPM, (isSmartActive || module.activeMode == .sensorCurve) {
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(KKTheme.textTertiary)
 
-                                Text("目标 \(KKFormat.rpm(rpm))")
-                                    .font(KKFont.metaMediumNumeric)
-                                    .foregroundStyle(KKTheme.textPrimary)
+                                HStack(spacing: 4) {
+                                    Text("控速温度")
+                                        .font(KKFont.meta)
+                                        .foregroundStyle(KKTheme.textSecondary)
+                                    Text(smoothT.map { KKFormat.temperaturePrecise($0) } ?? "-- °C")
+                                        .font(KKFont.metaMediumNumeric)
+                                        .foregroundStyle(KKTheme.accent)
+                                }
+
+                                if let rpm = targetRPM, (isSmartActive || module.activeMode == .sensorCurve) {
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(KKTheme.textTertiary)
+
+                                    Text("目标 \(KKFormat.rpm(rpm))")
+                                        .font(KKFont.metaMediumNumeric)
+                                        .foregroundStyle(KKTheme.textPrimary)
+                                }
+
+                                Spacer(minLength: KKSpace.xs)
+
+                                if isSmartActive {
+                                    Text(module.curveControlStatusText)
+                                        .font(KKFont.metaNumeric)
+                                        .foregroundStyle(KKTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
                             }
 
-                            Spacer(minLength: KKSpace.xs)
-
-                            if isSmartActive {
-                                Text(module.curveControlStatusText)
-                                    .font(KKFont.metaNumeric)
+                        case .auto:
+                            HStack(spacing: KKSpace.sm) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(KKTheme.statusOnline)
+                                Text("由 macOS 系统自动调节风扇转速")
+                                    .font(KKFont.meta)
                                     .foregroundStyle(KKTheme.textSecondary)
                                     .lineLimit(1)
-                            } else {
-                                Text("过滤瞬时升温尖峰，持续负载平滑升速")
-                                    .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.textTertiary)
-                                    .lineLimit(1)
-
-                                Button("启用") {
-                                    requestActivateSmartSilent()
-                                }
-                                .buttonStyle(KKPrimaryButtonStyle())
-                                .disabled(module.isApplyingFanChange)
+                                Spacer(minLength: 0)
                             }
-                        }
 
-                    case .auto:
-                        Text(
-                            isTargetInSystemAuto
-                                ? "当前由 macOS 自动调节风扇转速。"
-                                : "切换至系统自动后将交还 macOS 温控管理。"
-                        )
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
-
-                    case .preset:
-                        KKGlassControlGroup(spacing: KKSpace.xs) {
+                        case .preset:
                             HStack(spacing: KKSpace.xs) {
-                                ForEach([FanPreset.smartSilent, .quiet, .balanced, .cool, .max], id: \.self) { preset in
+                                ForEach([FanPreset.quiet, .balanced, .cool, .max], id: \.self) { preset in
                                     let targetRPM = ThermalFanModule.presetRPM(
                                         for: preset,
                                         minRPM: activeFanMinRPM,
                                         maxRPM: activeFanMaxRPM
                                     )
                                     let title: String = {
-                                        if preset == .smartSilent {
-                                            return "省心托管"
-                                        }
                                         if let rpm = targetRPM {
                                             return "\(preset.displayName) · \(String(rpm))"
                                         }
@@ -684,97 +701,94 @@ public struct ThermalView: View {
                                     .disabled(module.isApplyingFanChange)
                                 }
                             }
-                        }
 
-                    case .constant:
-                        let low = Double(max(800, activeFanMinRPM))
-                        let high = Double(max(low + 500, Double(activeFanMaxRPM)))
-                        let stepVal: Double = useSteppedManualRPM ? 500 : 50
-                        let sliderBinding = Binding<Double>(
-                            get: { min(max(customRPM, low), high) },
-                            set: { newVal in
-                                let snapped = (newVal / stepVal).rounded() * stepVal
-                                customRPM = min(max(snapped, low), high)
-                            }
-                        )
-                        HStack(spacing: KKSpace.sm) {
-                            Text("目标转速")
-                                .font(KKFont.body)
-                                .foregroundStyle(KKTheme.textSecondary)
-                                .lineLimit(1)
-                            Slider(
-                                value: sliderBinding,
-                                in: low...high,
-                                onEditingChanged: { editing in
-                                    isDraggingConstantSlider = editing
-                                    if !editing {
-                                        commitConstantSliderRPM()
-                                    }
+                        case .constant:
+                            let low = Double(max(800, activeFanMinRPM))
+                            let high = Double(max(low + 500, Double(activeFanMaxRPM)))
+                            let stepVal: Double = useSteppedManualRPM ? 500 : 50
+                            let sliderBinding = Binding<Double>(
+                                get: { min(max(customRPM, low), high) },
+                                set: { newVal in
+                                    let snapped = (newVal / stepVal).rounded() * stepVal
+                                    customRPM = min(max(snapped, low), high)
                                 }
                             )
-                            .frame(maxWidth: 240)
-
-                            Text(KKFormat.rpm(Int(customRPM.rounded())))
-                                .font(KKFont.bodyMediumNumeric)
-                                .foregroundStyle(isDraggingConstantSlider ? KKTheme.accent : KKTheme.textPrimary)
-                                .frame(width: 82, alignment: .trailing)
-
-                            if isDraggingConstantSlider {
-                                Text("松手应用")
-                                    .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.accent)
+                            HStack(spacing: KKSpace.sm) {
+                                Text("目标转速")
+                                    .font(KKFont.body)
+                                    .foregroundStyle(KKTheme.textSecondary)
                                     .lineLimit(1)
-                            } else if showConstantSavedCheck {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                    Text("已应用")
-                                        .font(KKFont.metaMedium)
+                                Slider(
+                                    value: sliderBinding,
+                                    in: low...high,
+                                    onEditingChanged: { editing in
+                                        isDraggingConstantSlider = editing
+                                        if !editing {
+                                            commitConstantSliderRPM()
+                                        }
+                                    }
+                                )
+                                .frame(maxWidth: 240)
+
+                                Text(KKFormat.rpm(Int(customRPM.rounded())))
+                                    .font(KKFont.bodyMediumNumeric)
+                                    .foregroundStyle(isDraggingConstantSlider ? KKTheme.accent : KKTheme.textPrimary)
+                                    .frame(width: 82, alignment: .trailing)
+
+                                if isDraggingConstantSlider {
+                                    Text("松手应用")
+                                        .font(KKFont.meta)
+                                        .foregroundStyle(KKTheme.accent)
+                                        .lineLimit(1)
+                                } else if showConstantSavedCheck {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                        Text("已应用")
+                                            .font(KKFont.metaMedium)
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(KKTheme.statusOnline)
+                                }
+
+                                Spacer(minLength: KKSpace.xs)
+
+                                Toggle("按 500 步进", isOn: $useSteppedManualRPM)
+                                    .toggleStyle(.checkbox)
+                                    .font(KKFont.metaNumeric)
+                                    .foregroundStyle(KKTheme.textSecondary)
+
+                                Button("应用") {
+                                    commitConstantSliderRPM()
+                                }
+                                .buttonStyle(KKPrimaryButtonStyle())
+                                .disabled(module.isApplyingFanChange)
+                            }
+
+                        case .curve:
+                            HStack(spacing: KKSpace.sm) {
+                                let computedRPM = smoothT.map {
+                                    draftCurve.evaluateTargetRPM(
+                                        temperatureC: $0,
+                                        hardwareMinRPM: activeFanMinRPM,
+                                        hardwareMaxRPM: activeFanMaxRPM
+                                    )
+                                }
+                                Text("监测 \(draftCurve.sensor.displayName)")
+                                    .font(KKFont.metaMedium)
+                                    .foregroundStyle(KKTheme.textSecondary)
+                                    .lineLimit(1)
+                                if let r = rawT, let s = smoothT, let rpm = computedRPM {
+                                    Text("实时 \(KKFormat.temperaturePrecise(r)) · 控速 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
+                                        .font(KKFont.bodyMediumNumeric)
+                                        .foregroundStyle(KKTheme.accent)
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(KKTheme.statusOnline)
+                                Spacer()
                             }
-
-                            Spacer(minLength: KKSpace.xs)
-
-                            Toggle("500 档位", isOn: $useSteppedManualRPM)
-                                .toggleStyle(.checkbox)
-                                .font(KKFont.metaNumeric)
-                                .foregroundStyle(KKTheme.textSecondary)
-
-                            Button("应用") {
-                                commitConstantSliderRPM()
-                            }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .disabled(module.isApplyingFanChange)
-                        }
-
-                    case .curve:
-                        HStack(spacing: KKSpace.sm) {
-                            let computedRPM = smoothT.map {
-                                draftCurve.evaluateTargetRPM(
-                                    temperatureC: $0,
-                                    hardwareMinRPM: activeFanMinRPM,
-                                    hardwareMaxRPM: activeFanMaxRPM
-                                )
-                            }
-                            Text("监测 \(draftCurve.sensor.displayName)")
-                                .font(KKFont.metaMedium)
-                                .foregroundStyle(KKTheme.textSecondary)
-                                .lineLimit(1)
-                            if let r = rawT, let s = smoothT, let rpm = computedRPM {
-                                Text("实时 \(KKFormat.temperaturePrecise(r)) · 平滑 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
-                                    .font(KKFont.bodyMediumNumeric)
-                                    .foregroundStyle(KKTheme.accent)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Text("拖拽下方控制点松手即生效")
-                                .font(KKFont.meta)
-                                .foregroundStyle(KKTheme.textTertiary)
-                                .lineLimit(1)
                         }
                     }
+                    .frame(minHeight: 36, alignment: .center)
                 }
             }
         }
@@ -830,69 +844,67 @@ public struct ThermalView: View {
                     Spacer(minLength: KKSpace.xs)
 
                     // 3 Renamable Preset Slots + Built-in Templates Menu
-                    KKGlassControlGroup(spacing: KKSpace.xs) {
-                        HStack(spacing: KKSpace.xs) {
-                            ForEach(module.curvePresetSlots) { slot in
-                                let isSelected = (module.activeCurvePresetSlotIndex == slot.id)
-                                Button {
-                                    module.selectCurvePresetSlot(slot.id, fanIndex: selectedFanIndex)
-                                    draftCurve = module.curvePresetSlots[slot.id].config
-                                } label: {
-                                    Text(slot.name)
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: isSelected, horizontalPadding: 10, verticalPadding: 4))
-                                .contextMenu {
-                                    Button("重命名「\(slot.name)」…") {
-                                        renameSlotDraft = slot.name
-                                        renamingSlotIndex = slot.id
-                                    }
-                                    Button("重置此预设槽位") {
-                                        module.resetCurvePresetSlot(slot.id)
-                                        if module.activeCurvePresetSlotIndex == slot.id {
-                                            draftCurve = module.curvePresetSlots[slot.id].config
-                                        }
-                                    }
-                                }
-                                .help("点击切换预设槽位，右键可重命名或重置")
-                            }
-
-                            Menu {
-                                Button("省心静音（64 °C 以下 1100 RPM）") {
-                                    applyCurveTemplate(.smartSilentPreset, suggestedSlotName: "日常省心")
-                                }
-                                Button("均衡日常（5 点平滑曲线）") {
-                                    applyCurveTemplate(.balancedPreset, suggestedSlotName: "均衡散热")
-                                }
-                                Button("性能散热（积极降温）") {
-                                    applyCurveTemplate(.coolingPreset, suggestedSlotName: "性能散热")
-                                }
-                                Button("外置硬盘联动（NVMe 控温）") {
-                                    applyCurveTemplate(.externalDrivePreset, suggestedSlotName: "外置盘联动")
-                                }
-                                Divider()
-                                Button("iFanControl 默认曲线") {
-                                    applyCurveTemplate(.iFanDefaultPreset(maxRPM: maxHW), suggestedSlotName: "iFanControl")
-                                }
+                    HStack(spacing: KKSpace.xs) {
+                        ForEach(module.curvePresetSlots) { slot in
+                            let isSelected = (module.activeCurvePresetSlotIndex == slot.id)
+                            Button {
+                                module.selectCurvePresetSlot(slot.id, fanIndex: selectedFanIndex)
+                                draftCurve = module.curvePresetSlots[slot.id].config
                             } label: {
-                                Text("模板")
-                                    .font(KKFont.metaMedium)
-                                    .foregroundStyle(KKTheme.textPrimary)
+                                Text(slot.name)
                                     .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.primary.opacity(0.06))
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
-                                    )
                             }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
+                            .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: isSelected, horizontalPadding: 10, verticalPadding: 4))
+                            .contextMenu {
+                                Button("重命名「\(slot.name)」…") {
+                                    renameSlotDraft = slot.name
+                                    renamingSlotIndex = slot.id
+                                }
+                                Button("重置此预设槽位") {
+                                    module.resetCurvePresetSlot(slot.id)
+                                    if module.activeCurvePresetSlotIndex == slot.id {
+                                        draftCurve = module.curvePresetSlots[slot.id].config
+                                    }
+                                }
+                            }
+                            .help("点击切换预设槽位，右键可重命名或重置")
                         }
+
+                        Menu {
+                            Button("智能静音（64 °C 以下 1100 RPM）") {
+                                applyCurveTemplate(.smartSilentPreset, suggestedSlotName: "智能静音")
+                            }
+                            Button("日常均衡（5 点平滑曲线）") {
+                                applyCurveTemplate(.balancedPreset, suggestedSlotName: "均衡散热")
+                            }
+                            Button("性能散热（积极降温）") {
+                                applyCurveTemplate(.coolingPreset, suggestedSlotName: "性能散热")
+                            }
+                            Button("外置硬盘温控（NVMe 控温）") {
+                                applyCurveTemplate(.externalDrivePreset, suggestedSlotName: "外置盘联动")
+                            }
+                            Divider()
+                            Button("iFanControl 默认曲线") {
+                                applyCurveTemplate(.iFanDefaultPreset(maxRPM: maxHW), suggestedSlotName: "iFanControl")
+                            }
+                        } label: {
+                            Text("模板")
+                                .font(KKFont.metaMedium)
+                                .foregroundStyle(KKTheme.textPrimary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
+                                        .fill(Color.primary.opacity(0.06))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
+                                        .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
+                                )
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
 
                     Button(module.activeMode == .sensorCurve ? "更新曲线" : "启用曲线") {
@@ -924,12 +936,12 @@ public struct ThermalView: View {
                         HStack(spacing: KKSpace.xs) {
                             if let s = smoothedTemp ?? rawTemp, let rpm = currentTarget {
                                 if let r = rawTemp, abs(r - s) >= 0.8 {
-                                    Text("实时 \(KKFormat.temperaturePrecise(r)) · 平滑 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
+                                    Text("实时 \(KKFormat.temperaturePrecise(r)) · 控速 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
                                         .font(KKFont.metaMediumNumeric)
                                         .foregroundStyle(KKTheme.accent)
                                         .lineLimit(1)
                                 } else {
-                                    Text("平滑 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
+                                    Text("控速 \(KKFormat.temperaturePrecise(s)) → \(KKFormat.rpm(rpm))")
                                         .font(KKFont.metaMediumNumeric)
                                         .foregroundStyle(KKTheme.accent)
                                         .lineLimit(1)
@@ -1001,13 +1013,11 @@ public struct ThermalView: View {
 
                     // Right: Summary Parameters OR Exact Per-Point Numeric Editor (244pt width fits cleanly at 780pt min window)
                     VStack(alignment: .leading, spacing: 8) {
-                        Picker("", selection: $curveRightPane) {
-                            ForEach(CurveRightPaneMode.allCases) { pane in
-                                Text(pane.rawValue).tag(pane)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        KKSegmentedControl(
+                            items: CurveRightPaneMode.allCases,
+                            selection: $curveRightPane,
+                            title: { $0.rawValue }
+                        )
 
                         if curveRightPane == .summary {
                             curveSummaryParametersPane(minHW: minHW, maxHW: maxHW)
@@ -1015,7 +1025,8 @@ public struct ThermalView: View {
                             curveNumericPointsPane(points: effectivePts, minHW: minHW, maxHW: maxHW)
                         }
                     }
-                    .frame(width: 244)
+                    .frame(width: 244, alignment: .topLeading)
+                    .frame(minHeight: 244, alignment: .topLeading)
                 }
             }
         }
@@ -1024,7 +1035,7 @@ public struct ThermalView: View {
     @ViewBuilder
     private func curveSummaryParametersPane(minHW: Int, maxHW: Int) -> some View {
         HStack {
-            Text("关联热源")
+            Text("监测传感器")
                 .font(KKFont.metaMedium)
                 .foregroundStyle(KKTheme.textSecondary)
             Spacer()
@@ -1077,7 +1088,7 @@ public struct ThermalView: View {
         Divider()
 
         curveTempStepper(
-            title: "首点温度",
+            title: "起转温度",
             value: Binding(
                 get: { Int(draftCurve.startTempC.rounded()) },
                 set: { val in
@@ -1088,7 +1099,7 @@ public struct ThermalView: View {
         )
 
         curveTempStepper(
-            title: "末点温度",
+            title: "满速温度",
             value: Binding(
                 get: { Int(draftCurve.maxTempC.rounded()) },
                 set: { val in
@@ -1122,7 +1133,7 @@ public struct ThermalView: View {
 
         // Safety Floor RPM (safetyFloorRPM)
         HStack(spacing: KKSpace.xs) {
-            Text("保底安全转速")
+            Text("保底转速")
                 .font(KKFont.metaMedium)
                 .foregroundStyle(KKTheme.textSecondary)
                 .lineLimit(1)
@@ -1164,7 +1175,7 @@ public struct ThermalView: View {
         }
 
         HStack {
-            Text("降温防抖滞回")
+            Text("降温缓冲")
                 .font(KKFont.metaMedium)
                 .foregroundStyle(KKTheme.textSecondary)
             Spacer()
@@ -1325,7 +1336,7 @@ public struct ThermalView: View {
         // Keep built-in slot names aligned with the chosen template so e.g. "外置盘联动" never silently holds "性能散热".
         if let suggested = suggestedSlotName,
            let idx = module.activeCurvePresetSlotIndex {
-            let builtInNames: Set<String> = ["日常省心", "均衡散热", "性能散热", "外置盘联动", "iFanControl"]
+            let builtInNames: Set<String> = ["日常省心", "智能静音", "均衡散热", "性能散热", "外置盘联动", "iFanControl"]
             if module.curvePresetSlots.indices.contains(idx),
                builtInNames.contains(module.curvePresetSlots[idx].name) {
                 module.renameCurvePresetSlot(idx, name: suggested)
@@ -1455,23 +1466,16 @@ public struct ThermalView: View {
     private var safetyGuardCard: some View {
         KKCard {
             HStack(spacing: KKSpace.md) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: KKSpace.xs) {
-                        Text("高温安全保护")
-                            .font(KKFont.section)
-                            .foregroundStyle(KKTheme.textPrimary)
-                        if module.safetyOverrideActive {
-                            KKStateBadge("满速接管中", tone: .danger, showDot: true)
-                        } else if module.safetyGuardEnabled {
-                            KKStateBadge("≥ \(String(Int(module.safetyTempC.rounded()))) °C 触发", tone: .success, showDot: true)
-                                .monospacedDigit()
-                        } else {
-                            KKStateBadge("已关闭", tone: .neutral)
-                        }
+                HStack(spacing: KKSpace.xs) {
+                    Text("高温安全保护")
+                        .font(KKFont.section)
+                        .foregroundStyle(KKTheme.textPrimary)
+                    if module.safetyOverrideActive {
+                        KKStateBadge("满速接管中", tone: .danger, showDot: true)
+                    } else if module.safetyGuardEnabled {
+                        KKStateBadge("≥ \(String(Int(module.safetyTempC.rounded()))) °C 触发", tone: .success, showDot: true)
+                            .monospacedDigit()
                     }
-                    Text("持续达阈值自动满速保护，回落 8 °C 后恢复")
-                        .font(KKFont.metaNumeric)
-                        .foregroundStyle(KKTheme.textSecondary)
                 }
 
                 Spacer()
@@ -1516,7 +1520,7 @@ public struct ThermalView: View {
                                let rule = module.scheduleRules.first(where: { $0.id == activeID }) {
                                 KKStateBadge("生效中 · \(rule.name)", tone: .accent, showDot: true)
                             } else {
-                                KKStateBadge("时段外 · \(module.scheduleFallbackMode.displayName)", tone: .success, showDot: true)
+                                KKStateBadge("非定时段 · \(displayModeLabel(module.scheduleFallbackMode))", tone: .success, showDot: true)
                             }
                         }
 
@@ -1527,25 +1531,16 @@ public struct ThermalView: View {
                     }
                 }
 
-                // Unattended root privilege row (checks sudoersFileInstalled separately from sudo -n)
+                // Unattended root privilege row
                 HStack(spacing: KKSpace.md) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: KKSpace.xs) {
-                            Text("后台免密温控授权")
-                                .font(KKFont.bodyMedium)
-                            KKStateBadge(
-                                module.unattendedControlReady ? "已就绪" : "未开启",
-                                tone: module.unattendedControlReady ? .success : .warning,
-                                showDot: true
-                            )
-                        }
-                        Text(
-                            module.unattendedControlReady
-                                ? "已授权后台静默写入 SMC 转速"
-                                : "授权后可后台静默执行曲线与定时调速"
+                    HStack(spacing: KKSpace.xs) {
+                        Text("后台免密授权")
+                            .font(KKFont.bodyMedium)
+                        KKStateBadge(
+                            module.unattendedControlReady ? "已就绪" : "未开启",
+                            tone: module.unattendedControlReady ? .success : .warning,
+                            showDot: true
                         )
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
                     }
 
                     Spacer()
@@ -1560,8 +1555,6 @@ public struct ThermalView: View {
                             module.installUnattendedFanControl()
                         }
                         .buttonStyle(KKPrimaryButtonStyle())
-                    } else {
-                        KKStateBadge("系统免密已生效", tone: .neutral)
                     }
                 }
 
@@ -1572,7 +1565,7 @@ public struct ThermalView: View {
                     KKEmptyState(
                         icon: "clock",
                         title: "尚未配置定时调速规则",
-                        detail: "命中时段按规则执行省心、静音、恒定或曲线，其余时段恢复默认模式。",
+                        detail: "在设定时段内自动切换风扇模式，其余时段恢复默认模式。",
                         actionTitle: "新建规则"
                     ) {
                         editingRule = nil
@@ -1644,29 +1637,15 @@ public struct ThermalView: View {
                     }
 
                     HStack(spacing: KKSpace.md) {
-                        Text("时段外恢复")
+                        Text("非定时段恢复")
                             .font(KKFont.meta)
                             .foregroundStyle(KKTheme.textSecondary)
-                        Picker(
-                            "",
-                            selection: Binding(
-                                get: {
-                                    switch module.scheduleFallbackMode {
-                                    case .smartSilent: return FanControlMode.smartSilent
-                                    case .sensorCurve: return FanControlMode.sensorCurve
-                                    default: return FanControlMode.auto
-                                    }
-                                },
-                                set: { module.scheduleFallbackMode = $0 }
-                            )
-                        ) {
-                            Text("省心托管").tag(FanControlMode.smartSilent)
-                            Text("系统自动").tag(FanControlMode.auto)
-                            Text("温控曲线").tag(FanControlMode.sensorCurve)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 236)
+                        KKSegmentedControl(
+                            items: ScheduleFallbackOption.allCases,
+                            selection: ScheduleFallbackOption.from(module.scheduleFallbackMode),
+                            onSelect: { module.scheduleFallbackMode = $0.mode },
+                            title: { $0.rawValue }
+                        )
 
                         Spacer()
 
@@ -1686,7 +1665,7 @@ public struct ThermalView: View {
     private var externalDrivesCard: some View {
         KKCard {
             VStack(alignment: .leading, spacing: KKSpace.md) {
-                KKSectionHeader("外置硬盘与 NVMe SMART") {
+                KKSectionHeader("外置硬盘温度") {
                     Button("刷新") {
                         module.refreshExternalDrives()
                     }
@@ -1777,12 +1756,12 @@ public struct ThermalView: View {
 
         return KKCard {
             VStack(alignment: .leading, spacing: KKSpace.md) {
-                KKSectionHeader("温度趋势与全量传感器") {
+                KKSectionHeader("温度趋势与传感器") {
                     HStack(spacing: KKSpace.sm) {
                         Text(verbatim: "\(module.sensors.count) 个传感器")
                             .font(KKFont.metaNumeric)
                             .foregroundStyle(KKTheme.textSecondary)
-                        Button(showAllSensors ? "收起明细" : "展开全部") {
+                        Button(showAllSensors ? "收起列表" : "查看全部") {
                             showAllSensors.toggle()
                         }
                         .buttonStyle(KKSecondaryButtonStyle())
@@ -1798,15 +1777,13 @@ public struct ThermalView: View {
 
                     // Group filter chips
                     ScrollView(.horizontal, showsIndicators: false) {
-                        KKGlassControlGroup(spacing: KKSpace.xs) {
-                            HStack(spacing: KKSpace.xs) {
-                                sensorGroupChip(title: "全部 (\(module.sensors.count))", group: nil)
-                                ForEach(module.groupedSensors, id: \.group) { entry in
-                                    sensorGroupChip(
-                                        title: "\(entry.group.displayName) (\(entry.sensors.count))",
-                                        group: entry.group
-                                    )
-                                }
+                        HStack(spacing: KKSpace.xs) {
+                            sensorGroupChip(title: "全部 (\(module.sensors.count))", group: nil)
+                            ForEach(module.groupedSensors, id: \.group) { entry in
+                                sensorGroupChip(
+                                    title: "\(entry.group.displayName) (\(entry.sensors.count))",
+                                    group: entry.group
+                                )
                             }
                         }
                     }
@@ -2319,7 +2296,7 @@ private struct ThermalSparklineView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                legendDot("平滑控速", color: KKTheme.accent)
+                legendDot("控速温度", color: KKTheme.accent)
                 legendDot("CPU 实时", color: KKTheme.statusWarning)
                 legendDot("外置盘", color: KKTheme.statusOnline)
                 legendDot("GPU", color: KKTheme.textSecondary)
@@ -2344,6 +2321,53 @@ private struct ThermalSparklineView: View {
 // MARK: - Schedule Rule Editor Sheet (Supports Smart Quiet / Manual / Preset / Curve / Auto)
 
 private struct FanScheduleRuleSheet: View {
+    private enum RuleModeOption: String, CaseIterable, Identifiable, Hashable {
+        case smart = "smart"
+        case manual = "manual"
+        case preset = "preset"
+        case curve = "curve"
+        case auto = "auto"
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .smart: return "智能静音"
+            case .manual: return "固定转速"
+            case .preset: return "预设"
+            case .curve: return "曲线"
+            case .auto: return "自动"
+            }
+        }
+    }
+
+    private enum RulePresetOption: String, CaseIterable, Identifiable, Hashable {
+        case quiet = "静音"
+        case balanced = "均衡"
+        case cool = "强冷"
+        case max = "满速"
+
+        var id: String { rawValue }
+
+        var preset: FanPreset {
+            switch self {
+            case .quiet: return .quiet
+            case .balanced: return .balanced
+            case .cool: return .cool
+            case .max: return .max
+            }
+        }
+
+        static func from(_ preset: FanPreset) -> RulePresetOption {
+            switch preset {
+            case .balanced: return .balanced
+            case .cool: return .cool
+            case .max: return .max
+            default: return .quiet
+            }
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     let existing: FanScheduleRule?
@@ -2352,7 +2376,7 @@ private struct FanScheduleRuleSheet: View {
     let defaultCurve: FanCurveConfig
     let onSave: (FanScheduleRule) -> Void
 
-    @State private var name: String = "夜间省心静音"
+    @State private var name: String = "夜间静音"
     @State private var startHour: Int = 2
     @State private var startMinute: Int = 0
     @State private var endHour: Int = 9
@@ -2377,7 +2401,7 @@ private struct FanScheduleRuleSheet: View {
                     Text("规则名称")
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
-                    TextField("例如 夜间省心静音", text: $name)
+                    TextField("例如 夜间静音", text: $name)
                         .textFieldStyle(.roundedBorder)
                         .font(KKFont.body)
                 }
@@ -2401,82 +2425,82 @@ private struct FanScheduleRuleSheet: View {
                     Text("目标模式")
                         .font(KKFont.body)
                     Spacer()
-                    Picker("", selection: $mode) {
-                        Text("省心托管").tag("smart")
-                        Text("恒定").tag("manual")
-                        Text("预设").tag("preset")
-                        Text("曲线").tag("curve")
-                        Text("自动").tag("auto")
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 310)
+                    KKSegmentedControl(
+                        items: RuleModeOption.allCases,
+                        selection: RuleModeOption(rawValue: mode) ?? .smart,
+                        onSelect: { mode = $0.rawValue },
+                        title: { $0.title }
+                    )
                 }
 
-                if mode == "smart" {
-                    Text("该时段自动启用省心托管与高温保护")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
-                } else if mode == "manual" {
-                    VStack(alignment: .leading, spacing: KKSpace.xs) {
+                Group {
+                    if mode == "smart" {
+                        Text("该时段自动启用智能静音与高温保护")
+                            .font(KKFont.meta)
+                            .foregroundStyle(KKTheme.textSecondary)
+                    } else if mode == "manual" {
+                        VStack(alignment: .leading, spacing: KKSpace.xs) {
+                            HStack {
+                                Text("目标转速")
+                                    .font(KKFont.body)
+                                Spacer()
+                                Text(KKFormat.rpm(Int(targetRPM.rounded())))
+                                    .font(KKFont.bodyMediumNumeric)
+                            }
+                            let low = Double(max(800, minRPM))
+                            let high = Double(max(low + 500, Double(maxRPM)))
+                            let rpmBinding = Binding<Double>(
+                                get: { min(max(targetRPM, low), high) },
+                                set: { newVal in
+                                    let snapped = (newVal / 100.0).rounded() * 100.0
+                                    targetRPM = min(max(snapped, low), high)
+                                }
+                            )
+                            Slider(value: rpmBinding, in: low...high)
+                        }
+                    } else if mode == "preset" {
                         HStack {
-                            Text("目标转速")
+                            Text("预设档位")
                                 .font(KKFont.body)
                             Spacer()
-                            Text(KKFormat.rpm(Int(targetRPM.rounded())))
-                                .font(KKFont.bodyMediumNumeric)
+                            KKSegmentedControl(
+                                items: RulePresetOption.allCases,
+                                selection: RulePresetOption.from(selectedPreset),
+                                onSelect: { selectedPreset = $0.preset },
+                                title: { $0.rawValue }
+                            )
                         }
-                        let low = Double(max(800, minRPM))
-                        let high = Double(max(low + 500, Double(maxRPM)))
-                        let rpmBinding = Binding<Double>(
-                            get: { min(max(targetRPM, low), high) },
-                            set: { newVal in
-                                let snapped = (newVal / 100.0).rounded() * 100.0
-                                targetRPM = min(max(snapped, low), high)
+                    } else if mode == "curve" {
+                        HStack(spacing: KKSpace.lg) {
+                            HStack {
+                                Text("起转")
+                                    .font(KKFont.metaMedium)
+                                    .foregroundStyle(KKTheme.textSecondary)
+                                Text(verbatim: "\(curveStartTemp) °C")
+                                    .font(KKFont.bodyMediumNumeric)
+                                Stepper("", value: $curveStartTemp, in: 25...85, step: 1)
+                                    .labelsHidden()
+                                    .controlSize(.small)
                             }
-                        )
-                        Slider(value: rpmBinding, in: low...high)
-                    }
-                } else if mode == "preset" {
-                    HStack {
-                        Text("预设档位")
-                            .font(KKFont.body)
-                        Spacer()
-                        Picker("", selection: $selectedPreset) {
-                            Text("静音").tag(FanPreset.quiet)
-                            Text("均衡").tag(FanPreset.balanced)
-                            Text("强冷").tag(FanPreset.cool)
-                            Text("满速").tag(FanPreset.max)
+                            Spacer()
+                            HStack {
+                                Text("满速")
+                                    .font(KKFont.metaMedium)
+                                    .foregroundStyle(KKTheme.textSecondary)
+                                Text(verbatim: "\(curveMaxTemp) °C")
+                                    .font(KKFont.bodyMediumNumeric)
+                                Stepper("", value: $curveMaxTemp, in: 45...100, step: 1)
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                            }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 220)
-                    }
-                } else if mode == "curve" {
-                    HStack(spacing: KKSpace.lg) {
-                        HStack {
-                            Text("起转")
-                                .font(KKFont.metaMedium)
-                                .foregroundStyle(KKTheme.textSecondary)
-                            Text(verbatim: "\(curveStartTemp) °C")
-                                .font(KKFont.bodyMediumNumeric)
-                            Stepper("", value: $curveStartTemp, in: 25...85, step: 1)
-                                .labelsHidden()
-                                .controlSize(.small)
-                        }
-                        Spacer()
-                        HStack {
-                            Text("满速")
-                                .font(KKFont.metaMedium)
-                                .foregroundStyle(KKTheme.textSecondary)
-                            Text(verbatim: "\(curveMaxTemp) °C")
-                                .font(KKFont.bodyMediumNumeric)
-                            Stepper("", value: $curveMaxTemp, in: 45...100, step: 1)
-                                .labelsHidden()
-                                .controlSize(.small)
-                        }
+                    } else {
+                        Text("该时段交由 macOS 系统自动调节风扇转速")
+                            .font(KKFont.meta)
+                            .foregroundStyle(KKTheme.textSecondary)
                     }
                 }
+                .frame(minHeight: 44, alignment: .leading)
             }
 
             HStack {

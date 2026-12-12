@@ -1,12 +1,12 @@
 {
-  "version": "1.6.0",
-  "build": 160,
-  "tag": "v1.6.0",
-  "publishedAt": "2026-12-12T00:00:00Z",
+  "version": "1.7.0",
+  "build": 170,
+  "tag": "v1.7.0",
+  "publishedAt": "2026-12-12T07:10:00Z",
   "minMacOS": "14.0",
-  "assetName": "kkTools-v1.6.0-arm64.zip",
-  "downloadURL": "https://github.com/intelKANG/kkTools/releases/download/v1.6.0/kkTools-v1.6.0-arm64.zip",
-  "sha256": "5c88b3335d00f3d64a212597dbb1cc0cfe28bb2b0f925e5b4a94cb81aa46ec60",
-  "sizeBytes": 4139567,
-  "releaseNotes": "## kkTools v1.6.0\n- 首次公开发布（MIT License），涵盖 13 大原生效率模块与 34 个本地 MCP 工具\n- 原生内置自动更新功能：首次打开默认开启，中国大陆镜像优先、GitHub 兜底，强制 SHA-256 与代码签名校验\n- 久坐提醒确认模式加固：原生 AppKit 10 秒长按跳过按钮（修复卡顿断触），默认 23 字长句且禁止粘贴\n- 全量 macOS 26+ 原生液态玻璃（Liquid Glass）视觉重构"
+  "assetName": "kkTools-v1.7.0-arm64.dmg",
+  "downloadURL": "https://github.com/intelKANG/kkTools/releases/download/v1.7.0/kkTools-v1.7.0-arm64.dmg",
+  "sha256": "4971b064c311414c99b8cc9e4c3e94e9247769777dcbf6f8c01cf81d8f9570f6",
+  "sizeBytes": 4988774,
+  "releaseNotes": "## kkTools v1.7.0\n- 全量界面交互统一：统一连续圆角按钮与分段切换控件，消除顶栏重复标题、滚动遮挡与切换跳动，全界面文案自然化精校\n- 久坐与番茄：新增番茄钟模式（默认专注后自动进入休息并开启全屏护眼遮罩）、菜单栏支持久坐/番茄直切；修复语音输入法误判通话、中文输入法确认语匹配异常与多次暂停后按钮失效问题\n- 截图与识别：修复激活凹陷与全局十字指针，马赛克支持方块/磨砂一键切换，独立二维码识别入口，钉图支持任意缩放与悬停关闭\n- 菜单栏与剪贴板：升级为「菜单栏设置」（自定义图标、15 项实时指标、收纳管理）；剪贴板左侧列表支持双击即复制\n- 系统与 AI：自动识别无风扇 Mac 自动关闭温控；独立「AI 与 MCP」与「快捷键与触发」页面；自动更新与 Release 全面升级为已签名直接下载 DMG 镜像"
 }

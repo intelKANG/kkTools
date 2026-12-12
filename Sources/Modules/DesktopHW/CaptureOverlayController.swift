@@ -35,6 +35,7 @@ public enum CaptureOverlayCompletionAction {
 final class CaptureOverlayCoordinator: NSObject {
     private let mode: CaptureOverlayMode
     private let config: CaptureConfig
+    private let onMosaicStyleChanged: ((CaptureMosaicStyle) -> Void)?
     private let onComplete: (CaptureOverlayOutcome) -> Void
 
     private var screenSessions: [ScreenSession] = []
@@ -52,10 +53,12 @@ final class CaptureOverlayCoordinator: NSObject {
     init(
         mode: CaptureOverlayMode,
         config: CaptureConfig,
+        onMosaicStyleChanged: ((CaptureMosaicStyle) -> Void)? = nil,
         onComplete: @escaping (CaptureOverlayOutcome) -> Void
     ) {
         self.mode = mode
         self.config = config
+        self.onMosaicStyleChanged = onMosaicStyleChanged
         self.onComplete = onComplete
         super.init()
     }
@@ -97,8 +100,10 @@ final class CaptureOverlayCoordinator: NSObject {
                 backing: .buffered,
                 defer: false
             )
+            panel.animationBehavior = .none
             panel.isReleasedWhenClosed = false
             panel.level = .screenSaver
+            panel.setFrame(screen.frame, display: false)
             panel.isOpaque = true
             panel.backgroundColor = .black
             panel.hasShadow = false
@@ -120,6 +125,7 @@ final class CaptureOverlayCoordinator: NSObject {
             )
             canvas.autoresizingMask = [.width, .height]
             panel.contentView = canvas
+            canvas.frame = NSRect(origin: .zero, size: screen.frame.size)
             panel.initialFirstResponder = canvas
 
             canvas.onBecameActiveScreen = { [weak self] in
@@ -130,6 +136,13 @@ final class CaptureOverlayCoordinator: NSObject {
             }
             canvas.onCopiedColor = { [weak self] hex in
                 self?.finish(.copiedColor(hex))
+            }
+            canvas.onMosaicStyleChanged = { [weak self] style in
+                guard let self else { return }
+                for session in self.screenSessions {
+                    session.canvas.syncMosaicStyle(style)
+                }
+                self.onMosaicStyleChanged?(style)
             }
             canvas.onAction = { [weak self] image, scale, screenRect, action in
                 guard let self else { return }
@@ -155,10 +168,16 @@ final class CaptureOverlayCoordinator: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         var initialIdx = 0
         for (idx, session) in sessions.enumerated() {
-            session.panel.orderFrontRegardless()
             if NSMouseInRect(mouseLoc, session.screen.frame, false) {
                 initialIdx = idx
+                let localPoint = CGPoint(
+                    x: mouseLoc.x - session.screen.frame.minX,
+                    y: mouseLoc.y - session.screen.frame.minY
+                )
+                session.canvas.seedInitialMouseLocation(localPoint)
             }
+            session.panel.display()
+            session.panel.orderFrontRegardless()
         }
         activateScreen(at: initialIdx)
     }
@@ -193,6 +212,7 @@ final class CaptureOverlayCoordinator: NSObject {
                 panel.close()
             }
         }
+        NSCursor.arrow.set()
     }
 
     private func finish(_ outcome: CaptureOverlayOutcome) {
@@ -239,7 +259,8 @@ final class CaptureOverlayCoordinator: NSObject {
                     cfg.width = pxW
                     cfg.height = pxH
                     cfg.showsCursor = showsCursor
-                    cfg.scalesToFit = false
+                    cfg.scalesToFit = true
+                    cfg.captureResolution = .best
                     guard let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
                         return nil
                     }
@@ -302,6 +323,15 @@ final class CaptureOverlayCoordinator: NSObject {
 private final class CaptureOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+private final class ToolbarContainerView: NSView {
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .arrow)
+    }
 }
 
 // MARK: - Fullscreen Interactive Selection, Annotation & Liquid Glass Toolbar Canvas
@@ -341,6 +371,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     private var activeTool: CaptureAnnotationTool = .none
     private var selectedColorHex: String = "#EF4444"
     private var selectedLineWidth: CGFloat = 3.0
+    private var selectedMosaicStyle: CaptureMosaicStyle
     private var cornerRadius: CGFloat
     private var addBorder1px: Bool
 
@@ -349,17 +380,18 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     private var redoStack: [CaptureAnnotation] = []
     private var draftAnnotation: CaptureAnnotation?
     private var nextNumberIndex: Int = 1
-    private var mosaicPreviewImage: NSImage?
+    private var mosaicPreviewCache: [String: NSImage] = [:]
 
     // Inline text editor
     private var inlineTextField: NSTextField?
     private var inlineTextAnchorNorm: CGPoint?
 
     // Two-row Floating Liquid Glass Toolbar
-    private let toolbarWrapper = NSView(frame: .zero)
+    private let toolbarWrapper = ToolbarContainerView(frame: .zero)
     private var mainBarGlassView: NSView?
     private var auxBarGlassView: NSView?
     private var styleBarGlassView: NSView?
+    private var mosaicStyleBarGlassView: NSView?
 
     private var toolButtons: [CaptureAnnotationTool: NSButton] = [:]
     private var undoButton: NSButton?
@@ -370,6 +402,8 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     private var cornerSlider: NSSlider?
     private var colorSwatchButtons: [String: NSButton] = [:]
     private var widthDotButtons: [CGFloat: NSButton] = [:]
+    private var mosaicStyleButtons: [CaptureMosaicStyle: NSButton] = [:]
+    private var mosaicWidthDotButtons: [CGFloat: NSButton] = [:]
 
     private var userDraggedToolbarOffset: CGPoint?
     private var toolbarDragStartMouse: CGPoint?
@@ -380,6 +414,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     var onBecameActiveScreen: (() -> Void)?
     var onCancel: (() -> Void)?
     var onCopiedColor: ((String) -> Void)?
+    var onMosaicStyleChanged: ((CaptureMosaicStyle) -> Void)?
     var onAction: ((CGImage, CGFloat, CGRect, CaptureOverlayCompletionAction) -> Void)?
 
     init(
@@ -398,6 +433,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         self.windowRects = windowRects
         self.mode = mode
         self.config = config
+        self.selectedMosaicStyle = config.defaultMosaicStyle
         self.cornerRadius = config.defaultCornerRadius
         self.addBorder1px = config.addBorder1px
         super.init(frame: frame)
@@ -417,7 +453,22 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             removeTrackingArea(ta)
             trackingArea = nil
         }
-        mosaicPreviewImage = nil
+        mosaicPreviewCache.removeAll()
+        NSCursor.arrow.set()
+    }
+
+    func seedInitialMouseLocation(_ pt: CGPoint) {
+        guard selectionRect == nil else { return }
+        let clamped = clampToBounds(pt)
+        hoverPoint = clamped
+        hoveredWindowRect = windowRects.first(where: { $0.contains(clamped) })
+        needsDisplay = true
+    }
+
+    func syncMosaicStyle(_ style: CaptureMosaicStyle) {
+        guard selectedMosaicStyle != style else { return }
+        selectedMosaicStyle = style
+        refreshToolbarStyles()
     }
 
     func clearHoverState() {
@@ -433,7 +484,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -654,6 +705,37 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         self.styleBarGlassView = styleGlass
         toolbarWrapper.addSubview(styleGlass)
 
+        // Row 2 Right (Contextual Mosaic Style Bar — visible when `.mosaic` tool is active)
+        let mosaicContent = NSStackView()
+        mosaicContent.orientation = .horizontal
+        mosaicContent.alignment = .centerY
+        mosaicContent.spacing = 6
+        mosaicContent.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+
+        for style in CaptureMosaicStyle.allCases {
+            let btn = makeMosaicStyleButton(style: style)
+            mosaicStyleButtons[style] = btn
+            mosaicContent.addArrangedSubview(btn)
+        }
+        mosaicContent.addArrangedSubview(makeToolbarSeparator(height: 14))
+        for width in CaptureAnnotation.strokeWidths {
+            let dotBtn = makeWidthDotButton(
+                lineWidth: width,
+                tooltip: width <= 2.1 ? "弱" : (width <= 3.5 ? "中" : "强")
+            )
+            mosaicWidthDotButtons[width] = dotBtn
+            mosaicContent.addArrangedSubview(dotBtn)
+        }
+
+        mosaicContent.layoutSubtreeIfNeeded()
+        let mosaicSize = mosaicContent.fittingSize
+        let mosaicTargetSize = NSSize(width: max(214, ceil(mosaicSize.width) + 8), height: 30)
+        mosaicContent.frame = NSRect(origin: .zero, size: mosaicTargetSize)
+        let mosaicGlass = makeDarkGlassContainer(content: mosaicContent, size: mosaicTargetSize, cornerRadius: 9)
+        mosaicGlass.isHidden = true
+        self.mosaicStyleBarGlassView = mosaicGlass
+        toolbarWrapper.addSubview(mosaicGlass)
+
         layoutToolbarSubbars()
         refreshToolbarStyles()
     }
@@ -747,7 +829,32 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         return btn
     }
 
-    private func makeWidthDotButton(lineWidth: CGFloat) -> NSButton {
+    private func makeMosaicStyleButton(style: CaptureMosaicStyle) -> NSButton {
+        let btn = NSButton(title: "", target: self, action: #selector(handleMosaicStyleClick(_:)))
+        btn.bezelStyle = .recessed
+        btn.isBordered = false
+        btn.identifier = NSUserInterfaceItemIdentifier(style.rawValue)
+        btn.attributedTitle = NSAttributedString(
+            string: style.displayTitle,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.white
+            ]
+        )
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        btn.image = NSImage(systemSymbolName: style.symbolName, accessibilityDescription: style.fullTitle)?.withSymbolConfiguration(cfg)
+        btn.imagePosition = .imageLeading
+        btn.contentTintColor = .white
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 6
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        btn.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        btn.toolTip = style.fullTitle
+        return btn
+    }
+
+    private func makeWidthDotButton(lineWidth: CGFloat, tooltip: String? = nil) -> NSButton {
         let btn = NSButton(title: "", target: self, action: #selector(handleWidthDotClick(_:)))
         btn.isBordered = false
         btn.tag = Int(round(lineWidth * 10))
@@ -762,17 +869,23 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         btn.translatesAutoresizingMaskIntoConstraints = false
         btn.widthAnchor.constraint(equalToConstant: 20).isActive = true
         btn.heightAnchor.constraint(equalToConstant: 20).isActive = true
-        btn.toolTip = lineWidth <= 2.1 ? "细" : (lineWidth <= 3.5 ? "中" : "粗")
+        btn.toolTip = tooltip ?? (lineWidth <= 2.1 ? "细" : (lineWidth <= 3.5 ? "中" : "粗"))
         return btn
     }
 
     private func layoutToolbarSubbars() {
-        guard let mainBar = mainBarGlassView, let auxBar = auxBarGlassView, let styleBar = styleBarGlassView else { return }
-        let showStyle = activeTool != .none
+        guard let mainBar = mainBarGlassView,
+              let auxBar = auxBarGlassView,
+              let styleBar = styleBarGlassView,
+              let mosaicBar = mosaicStyleBarGlassView else { return }
+        let showMosaic = activeTool == .mosaic
+        let showStyle = activeTool != .none && !showMosaic
         styleBar.isHidden = !showStyle
+        mosaicBar.isHidden = !showMosaic
 
+        let activeRightBar: NSView? = showMosaic ? mosaicBar : (showStyle ? styleBar : nil)
         let gap: CGFloat = 6
-        let row2Width = showStyle ? (auxBar.frame.width + gap + styleBar.frame.width) : auxBar.frame.width
+        let row2Width = activeRightBar.map { auxBar.frame.width + gap + $0.frame.width } ?? auxBar.frame.width
         let totalW = max(mainBar.frame.width, row2Width)
         let totalH = mainBar.frame.height + gap + auxBar.frame.height
 
@@ -782,6 +895,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         let row2StartX = totalW - row2Width
         auxBar.frame.origin = CGPoint(x: row2StartX, y: 0)
         styleBar.frame.origin = CGPoint(x: row2StartX + auxBar.frame.width + gap, y: 0)
+        mosaicBar.frame.origin = CGPoint(x: row2StartX + auxBar.frame.width + gap, y: 0)
     }
 
     private func repositionToolbarForSelection() {
@@ -857,11 +971,24 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
                 ? NSColor(srgbRed: 0.23, green: 0.51, blue: 0.97, alpha: 0.78).cgColor
                 : NSColor.clear.cgColor
         }
+        for (style, btn) in mosaicStyleButtons {
+            let active = (style == selectedMosaicStyle)
+            btn.layer?.backgroundColor = active
+                ? NSColor(srgbRed: 0.23, green: 0.51, blue: 0.97, alpha: 0.85).cgColor
+                : NSColor.white.withAlphaComponent(0.08).cgColor
+        }
+        for (w, btn) in mosaicWidthDotButtons {
+            let active = abs(w - selectedLineWidth) < 0.25
+            btn.layer?.backgroundColor = active
+                ? NSColor(srgbRed: 0.23, green: 0.51, blue: 0.97, alpha: 0.78).cgColor
+                : NSColor.clear.cgColor
+        }
         layoutToolbarSubbars()
         if selectionRect != nil {
             repositionToolbarForSelection()
         }
         window?.invalidateCursorRects(for: self)
+        updateCursorForCurrentMouse()
     }
 
     // MARK: - Drawing (Direct Frozen CGImage — Zero Blank Screen Possibility!)
@@ -873,7 +1000,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
 
         // 2. Dim overlay + bright cutout
         if let sel = selectionRect, sel.width >= 1, sel.height >= 1 {
-            drawDimmedMask(excluding: sel, cornerRadius: cornerRadius)
+            drawDimmedMask(excluding: sel, cornerRadius: cornerRadius, alpha: 0.42)
 
             // Clip annotations inside selection rect
             NSGraphicsContext.saveGraphicsState()
@@ -925,13 +1052,13 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         } else {
             // Pre-selection phase: light dim mask + hovered window highlight + crosshair + magnifier
             if let winRect = hoveredWindowRect {
-                drawDimmedMask(excluding: winRect, cornerRadius: 6)
+                drawDimmedMask(excluding: winRect, cornerRadius: 6, alpha: 0.24)
                 NSColor(srgbRed: 0.23, green: 0.51, blue: 0.97, alpha: 0.95).setStroke()
                 let p = NSBezierPath(roundedRect: winRect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
                 p.lineWidth = 2.0
                 p.stroke()
             } else {
-                NSColor.black.withAlphaComponent(0.32).setFill()
+                NSColor.black.withAlphaComponent(0.20).setFill()
                 bounds.fill()
             }
 
@@ -946,14 +1073,14 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func drawDimmedMask(excluding cutout: CGRect, cornerRadius: CGFloat) {
+    private func drawDimmedMask(excluding cutout: CGRect, cornerRadius: CGFloat, alpha: CGFloat = 0.42) {
         let maskPath = NSBezierPath(rect: bounds)
         let hole = cornerRadius > 0.5
             ? NSBezierPath(roundedRect: cutout, xRadius: cornerRadius, yRadius: cornerRadius)
             : NSBezierPath(rect: cutout)
         maskPath.append(hole)
         maskPath.windingRule = .evenOdd
-        NSColor.black.withAlphaComponent(0.45).setFill()
+        NSColor.black.withAlphaComponent(alpha).setFill()
         maskPath.fill()
     }
 
@@ -1162,13 +1289,14 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         case .mosaic:
             let r = CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
             guard r.width >= 2, r.height >= 2 else { return }
-            if mosaicPreviewImage == nil {
-                mosaicPreviewImage = buildMosaicPreviewImage()
-            }
-            if let mosaic = mosaicPreviewImage {
+            if let mosaic = mosaicPreviewImage(style: ann.mosaicStyle, lineWidth: ann.lineWidth) {
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(rect: r).addClip()
                 mosaic.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1.0)
+                if ann.mosaicStyle == .frostedGlass {
+                    NSColor.white.withAlphaComponent(0.08).setFill()
+                    NSBezierPath(rect: r).fill()
+                }
                 NSGraphicsContext.restoreGraphicsState()
             }
 
@@ -1209,16 +1337,35 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func buildMosaicPreviewImage() -> NSImage? {
+    private func mosaicPreviewImage(style: CaptureMosaicStyle, lineWidth: CGFloat) -> NSImage? {
+        let key = "\(style.rawValue)-\(Int(round(lineWidth * 10)))"
+        if let hit = mosaicPreviewCache[key] {
+            return hit
+        }
         let ci = CIImage(cgImage: cgImage)
         let clamped = ci.clampedToExtent()
-        guard let filter = CIFilter(name: "CIPixellate") else { return nil }
+        let filterName: String
+        let filterKey: String
+        let filterVal: CGFloat
+        switch style {
+        case .pixelate:
+            filterName = "CIPixellate"
+            filterKey = kCIInputScaleKey
+            filterVal = CGFloat(max(8.0, lineWidth * 4.0) * scaleFactor)
+        case .frostedGlass:
+            filterName = "CIGaussianBlur"
+            filterKey = kCIInputRadiusKey
+            filterVal = max(8.0, lineWidth * 4.5) * scaleFactor
+        }
+        guard let filter = CIFilter(name: filterName) else { return nil }
         filter.setValue(clamped, forKey: kCIInputImageKey)
-        filter.setValue(CGFloat(max(12.0, 12.0 * scaleFactor)), forKey: kCIInputScaleKey)
+        filter.setValue(filterVal, forKey: filterKey)
         guard let out = filter.outputImage?.cropped(to: ci.extent) else { return nil }
         let ctx = CIContext(options: [.useSoftwareRenderer: false])
         guard let cg = ctx.createCGImage(out, from: ci.extent) else { return nil }
-        return NSImage(cgImage: cg, size: bounds.size)
+        let img = NSImage(cgImage: cg, size: bounds.size)
+        mosaicPreviewCache[key] = img
+        return img
     }
 
     // MARK: - Resize Handle Geometry
@@ -1260,24 +1407,125 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func resetCursorRects() {
-        if selectionRect == nil || activeTool != .none {
+        if selectionRect == nil {
             addCursorRect(bounds, cursor: .crosshair)
         }
     }
 
+    private func cursor(for handle: ResizeHandle) -> NSCursor {
+        switch handle {
+        case .middleLeft, .middleRight:
+            return .resizeLeftRight
+        case .topCenter, .bottomCenter:
+            return .resizeUpDown
+        case .topLeft:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .topLeft, directions: .all)
+            }
+            return .crosshair
+        case .topRight:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .topRight, directions: .all)
+            }
+            return .crosshair
+        case .bottomLeft:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomLeft, directions: .all)
+            }
+            return .crosshair
+        case .bottomRight:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomRight, directions: .all)
+            }
+            return .crosshair
+        }
+    }
+
+    private func cursorForPoint(_ pt: CGPoint) -> NSCursor {
+        // 1. Floating toolbar hit-testing (drag grip -> openHand, button -> pointingHand, rest -> arrow)
+        if !toolbarWrapper.isHidden, toolbarWrapper.frame.contains(pt) {
+            var cur = toolbarWrapper.hitTest(pt)
+            while let v = cur {
+                if v is ToolbarDragGripView {
+                    return .openHand
+                }
+                if v is NSButton {
+                    return .pointingHand
+                }
+                if v === toolbarWrapper {
+                    break
+                }
+                cur = v.superview
+            }
+            return .arrow
+        }
+
+        // 2. Active inline text field
+        if let field = inlineTextField, !field.isHidden, field.frame.contains(pt) {
+            return .iBeam
+        }
+
+        // 3. Pre-selection phase
+        guard let sel = selectionRect else {
+            return .crosshair
+        }
+
+        // 4. Active drag states
+        if case .resizing(let handle, _, _) = interaction {
+            return cursor(for: handle)
+        }
+        if case .movingSelection = interaction {
+            return .closedHand
+        }
+
+        // 5. Locked selection phase
+        if activeTool == .text, sel.contains(pt) {
+            return .iBeam
+        }
+        if activeTool != .none, activeTool != .text, sel.insetBy(dx: -4, dy: -4).contains(pt) {
+            return .crosshair
+        }
+        if mode == .region, let handle = hitTestHandle(at: pt, in: sel) {
+            return cursor(for: handle)
+        }
+        if activeTool == .none, sel.contains(pt) {
+            return .openHand
+        }
+        return .arrow
+    }
+
+    private func updateCursor(at pt: CGPoint) {
+        cursorForPoint(pt).set()
+    }
+
+    private func updateCursorForCurrentMouse() {
+        guard let win = window else { return }
+        let pt = convert(win.mouseLocationOutsideOfEventStream, from: nil)
+        updateCursor(at: pt)
+    }
+
     // MARK: - Mouse & Keyboard Handling
+
+    override func cursorUpdate(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        updateCursor(at: pt)
+    }
 
     override func mouseMoved(with event: NSEvent) {
         onBecameActiveScreen?()
-        guard selectionRect == nil else { return }
         let pt = convert(event.locationInWindow, from: nil)
-        hoverPoint = pt
-        hoveredWindowRect = windowRects.first(where: { $0.contains(pt) })
-        needsDisplay = true
+        if selectionRect == nil {
+            hoverPoint = pt
+            hoveredWindowRect = windowRects.first(where: { $0.contains(pt) })
+            needsDisplay = true
+        }
+        updateCursor(at: pt)
     }
 
     override func mouseEntered(with event: NSEvent) {
         onBecameActiveScreen?()
+        let pt = convert(event.locationInWindow, from: nil)
+        updateCursor(at: pt)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1347,7 +1595,8 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
                     end: norm,
                     points: startPts,
                     colorHex: selectedColorHex,
-                    lineWidth: selectedLineWidth
+                    lineWidth: selectedLineWidth,
+                    mosaicStyle: selectedMosaicStyle
                 )
                 interaction = .drawingAnnotation
                 needsDisplay = true
@@ -1357,6 +1606,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             // 2. Resize handles (only in region mode when no tool is blocking or on edges)
             if mode == .region, let handle = hitTestHandle(at: pt, in: sel) {
                 interaction = .resizing(handle: handle, opposite: oppositePoint(for: handle, in: sel), initialRect: sel)
+                updateCursor(at: pt)
                 return
             }
 
@@ -1369,6 +1619,7 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             // 4. Drag inside selection to move it
             if activeTool == .none, sel.contains(pt) {
                 interaction = .movingSelection(startMouse: pt, initialRect: sel)
+                updateCursor(at: pt)
                 return
             }
 
@@ -1469,17 +1720,21 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { interaction = .idle }
+        let upPoint = convert(event.locationInWindow, from: nil)
+        let prevInteraction = interaction
+        interaction = .idle
 
-        switch interaction {
+        switch prevInteraction {
         case .draggingNewSelection(let anchor):
-            let pt = clampToBounds(convert(event.locationInWindow, from: nil))
+            let pt = clampToBounds(upPoint)
             let dragDist = hypot(pt.x - anchor.x, pt.y - anchor.y)
             if dragDist < 5.0, let snapped = hoveredWindowRect, snapped.width >= 20, snapped.height >= 20 {
                 selectionRect = snapped
             }
             guard let sel = selectionRect, sel.width >= 6, sel.height >= 6 else {
                 selectionRect = nil
+                window?.invalidateCursorRects(for: self)
+                updateCursor(at: upPoint)
                 needsDisplay = true
                 return
             }
@@ -1493,10 +1748,15 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
                 return
             }
             repositionToolbarForSelection()
+            window?.invalidateCursorRects(for: self)
+            updateCursor(at: upPoint)
             needsDisplay = true
 
         case .drawingAnnotation:
-            guard let sel = selectionRect, let draft = draftAnnotation else { return }
+            guard let sel = selectionRect, let draft = draftAnnotation else {
+                updateCursor(at: upPoint)
+                return
+            }
             draftAnnotation = nil
             let dx = abs(draft.end.x - draft.start.x) * sel.width
             let dy = abs(draft.end.y - draft.start.y) * sel.height
@@ -1506,14 +1766,17 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
                 redoStack.removeAll()
                 refreshToolbarStyles()
             }
+            updateCursor(at: upPoint)
             needsDisplay = true
 
         case .resizing, .movingSelection:
             repositionToolbarForSelection()
+            window?.invalidateCursorRects(for: self)
+            updateCursor(at: upPoint)
             needsDisplay = true
 
         case .idle:
-            break
+            updateCursor(at: upPoint)
         }
     }
 
@@ -1684,7 +1947,8 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             return
         }
         switch item {
-        case .ocrQR: deliverAction(.ocrOrQR)
+        case .ocr: deliverAction(.ocr)
+        case .qr: deliverAction(.qr)
         case .undo: handleUndo()
         case .redo: handleRedo()
         case .pin: deliverAction(.pin)
@@ -1728,13 +1992,6 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
             menu.addItem(mi)
         }
 
-        // Also offer quick OCR / QR split actions if user wants specific mode
-        menu.addItem(.separator())
-        let qrItem = NSMenuItem(title: "仅识别二维码", action: #selector(handleForceQRMenu), keyEquivalent: "")
-        qrItem.target = self
-        qrItem.image = NSImage(systemSymbolName: "qrcode", accessibilityDescription: "二维码")
-        menu.addItem(qrItem)
-
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
     }
 
@@ -1742,11 +1999,6 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         guard let raw = sender.representedObject as? String,
               let item = CaptureToolbarItemID(rawValue: raw) else { return }
         executeToolbarItem(item)
-    }
-
-    @objc private func handleForceQRMenu() {
-        commitInlineTextIfNeeded()
-        deliverAction(.qr)
     }
 
     @objc private func handleUndo() {
@@ -1784,12 +2036,23 @@ private final class CaptureOverlayCanvasView: NSView, NSTextFieldDelegate {
         if let hex = sender.identifier?.rawValue {
             selectedColorHex = hex
             refreshToolbarStyles()
+            window?.makeFirstResponder(self)
         }
     }
 
     @objc private func handleWidthDotClick(_ sender: NSButton) {
         selectedLineWidth = CGFloat(sender.tag) / 10.0
         refreshToolbarStyles()
+        window?.makeFirstResponder(self)
+    }
+
+    @objc private func handleMosaicStyleClick(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let style = CaptureMosaicStyle(rawValue: raw) else { return }
+        selectedMosaicStyle = style
+        onMosaicStyleChanged?(style)
+        refreshToolbarStyles()
+        window?.makeFirstResponder(self)
     }
 
     @objc private func handleCancelClick() {

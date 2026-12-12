@@ -10,13 +10,13 @@
 ## 核心模块（13 大原生工具）
 
 - **用机时长 (`usage`)**：5 秒低功耗轮询，离座自动回溯扣减，区分主动操作与媒体观看，支持自定义切日时间（默认 04:00），事件驱动采集 Safari / Edge / Arc / Brave 域名（自动跳过无痕窗口）。
-- **剪贴板与片段 (`clipboard`)**：基于 `NSPasteboard.changeCount` 零轮询负载监听，支持文本 / 图片 / 文件与 SQLite FTS5 全文检索、常用片段置顶，自动跳过 1Password / Bitwarden / 钥匙串等隐私应用。
-- **截图与识别 (`capture`)**：多屏 `ScreenCaptureKit` 全屏就地冻结截图、窗口自动吸边、十字线与 11×11 像素放大镜取色、双行深色液态玻璃浮动工具栏（矩形 / 圆形 / 直线 / 箭头 / 绘画 / 荧光笔 / 中文 IME 文本 / 数字点 / 实时马赛克 / 圆角 / 1px 描边 / AirDrop）、增强桌面钉图（滚轮缩放、`⌘ + 滚轮` 透明度）、Apple `Vision` 离线中英日 OCR 与二维码扫描。
+- **剪贴板与片段 (`clipboard`)**：基于 `NSPasteboard.changeCount` 零轮询负载监听，支持文本 / 图片 / 文件与 SQLite FTS5 全文检索、常用片段置顶、左侧列表双击即复制，自动跳过 Apple 密码 / 1Password / Bitwarden / KeePassXC / 钥匙串等隐私应用。
+- **截图与识别 (`capture`)**：多屏 `ScreenCaptureKit` 全屏就地冻结截图、窗口自动吸边、十字线与 11×11 像素放大镜取色、双行深色液态玻璃浮动工具栏（矩形 / 圆形 / 直线 / 箭头 / 绘画 / 荧光笔 / 中文 IME 文本 / 数字点 / 方块与磨砂双样式马赛克 / 独立二维码识别 / 圆角 / 1px 描边 / AirDrop）、增强桌面钉图（拖拽边缘缩放、滚轮/捏合缩放、`⌘ + 滚轮` 透明度、悬停关闭）、Apple `Vision` 离线中英日 OCR 与二维码扫描。
 - **访达右键模板 (`finder`)**：内置沙盒 `FinderSync` 扩展（Word / Excel / PowerPoint / TXT / Markdown / 文件夹 + 自定义模板目录 `~/.kktool/templates/`、在此打开终端、用编辑器打开、复制路径）。
-- **久坐提醒 (`standlock`)**：空闲与锁屏感知的防 App Nap 精准倒计时，内置 25 组中文拉伸与护眼引导、通话/摄像头/日历会议自动推迟、温和 / 确认（23 字长句防粘贴 + 10 秒长按跳过）/ 严格 3 档约束强度，以及顶部菜单栏实时倒计时。
-- **精选壁纸 (`wallpaper`)**：多屏横竖屏独立壁纸管理与自动轮换，接入 Picsum（精选 Unsplash）、Unsplash 官方 5K API、Pexels 官方 API 与 Bing 4K UHD，支持本地画廊与收藏。
-- **快捷触发 (`quick_shortcuts`)**：融合 Thor 直达快捷键（前置自动隐藏）与 LeaderKey 递归分组按键树，兼容上游 `mikker/LeaderKey` JSON 导入导出。
-- **菜单栏收纳 (`menubar_hider`)**：纯原生 Hidden Bar 交互，支持常规隐藏区与始终隐藏区（`⌥ + 点击` 临时展开）、自动收起延迟、多显示器自适应，突破 macOS 单状态项宽度限制，无隐藏数量上限。
+- **久坐与番茄 (`standlock`)**：支持「久坐提醒」与「番茄钟」双模式切换（含菜单栏直切），内置 25 组中文拉伸与护眼引导、进程级智能会议识别（自动排除语音输入法）、温和 / 确认（23 字长句防粘贴且完美支持中文输入法 + 10 秒长按跳过）/ 严格 3 档强度，以及顶部菜单栏实时倒计时。
+- **精选壁纸 (`wallpaper`)**：多屏横竖屏独立壁纸管理与自动轮换，默认展示「最新」，接入 Picsum、Unsplash 官方 5K API、Pexels 官方 API 与 Bing 4K UHD，支持本地画廊与收藏。
+- **快捷键与触发 (`quick_shortcuts`)**：融合全局快捷键管理、应用直达（前置自动隐藏）与快捷键面板递归分组按键树，兼容上游 `mikker/LeaderKey` JSON 导入导出。
+- **菜单栏设置 (`menubar_hider`)**：自定义菜单栏图标（徽章 / SF Symbol / 纯文本 / 隐藏）、15 项可排序实时指标显示，以及纯原生 Hidden Bar 菜单栏收纳（支持始终隐藏区与多显示器自适应）。
 - **局域网唤醒 (`wol`)**：物理网卡绑定 BSD UDP 广播 102 字节魔术包（绕过 TUN/VPN 路由干扰），支持 ARP 局域网扫描、TCP/ICMP 在线状态探测与唤醒后轮询。
 - **防休眠 (`caffeinate`)**：原生 `IOPMAssertion` 零子进程防休眠，支持定时、永久与电池低电量自动保护。
 - **流量与端口 (`netports`)**：基于 `SCDynamicStore` 与 64 位 `RTM_IFINFO2` 的低开销实时网速监控与每日流量统计，按需扫描本机监听 TCP/UDP 端口并安全结束进程。
@@ -31,7 +31,7 @@
 
 ### 方式一：直接下载（推荐）
 
-前往 [GitHub Releases](https://github.com/intelKANG/kkTools/releases) 下载最新 `kkTools-vX.Y.Z-arm64.zip`，解压后将 `kkTools.app` 拖入 `/Applications` 即可使用。
+前往 [GitHub Releases](https://github.com/intelKANG/kkTools/releases) 下载最新 `kkTools-vX.Y.Z-arm64.dmg`，双击挂载后将 `kkTools.app` 拖入 `Applications` 即可使用。
 
 > 如未经过 Apple 公证（Notarization），首次打开若遇到 macOS 门禁提示，可在终端执行：
 > ```bash
@@ -49,7 +49,7 @@
 # 2. 编译并安装到 /Applications/kkTools.app（自动注册 FinderSync 扩展并重启）
 ./Scripts/build.sh --install
 
-# 3. 编译并打包 Release ZIP（输出 SHA-256 供 updates/latest.json 使用）
+# 3. 编译、签名并打包 Release DMG（输出 SHA-256 供 updates/latest.json 使用）
 ./Scripts/build.sh --package
 ```
 
@@ -58,7 +58,7 @@
 - `--regen-icon`：重新生成 `Resources/kkTool.icns`
 - `--mcp-only`：仅编译 `kktool-mcp` stdio 桥接程序
 - `--no-sign`：使用 ad-hoc 签名
-- `--package`：生成 `build/kkTools-v<version>-arm64.zip` 并输出 SHA-256
+- `--package`：生成已签名 `build/kkTools-v<version>-arm64.dmg` 并输出 SHA-256
 
 ---
 
@@ -74,7 +74,7 @@
 
 ## 连接 AI 客户端（MCP）
 
-确保 `kkTools.app` 正在运行并在「设置与 MCP」中开启了 MCP 服务（默认端口 `18220`）。
+确保 `kkTools.app` 正在运行并在「AI 与 MCP」中开启了 MCP 服务（默认端口 `18220`），也可直接点击页面中的「复制 AI 指令词」发送给任意 AI 客户端完成自动接入。
 
 ### 方式一：stdio（通用，兼容 Claude Code / Cursor / Codex / Antigravity）
 

@@ -27,20 +27,34 @@ public struct MenuBarMetricItem: Codable, Equatable, Hashable, Identifiable, Sen
 public enum MenuBarMetricID {
     public static let activeTime = "activeTime"
     public static let netSpeed = "netSpeed"
+    public static let todayTraffic = "todayTraffic"
+    public static let cpuUsage = "cpuUsage"
+    public static let memoryUsage = "memoryUsage"
     public static let cpuTemp = "cpuTemp"
     public static let gpuTemp = "gpuTemp"
+    public static let ssdTemp = "ssdTemp"
     public static let extDriveTemp = "extDriveTemp"
     public static let fanRPM = "fanRPM"
+    public static let systemPower = "systemPower"
+    public static let battery = "battery"
+    public static let listeningPorts = "listeningPorts"
     public static let caffeinate = "caffeinate"
     public static let standlock = "standlock"
 
     public static let defaultOrder: [String] = [
         activeTime,
         netSpeed,
+        todayTraffic,
+        cpuUsage,
+        memoryUsage,
         cpuTemp,
         gpuTemp,
+        ssdTemp,
         extDriveTemp,
         fanRPM,
+        systemPower,
+        battery,
+        listeningPorts,
         caffeinate,
         standlock
     ]
@@ -48,16 +62,22 @@ public enum MenuBarMetricID {
     public static let thermalMetrics: Set<String> = [
         cpuTemp,
         gpuTemp,
+        ssdTemp,
         extDriveTemp,
-        fanRPM
+        fanRPM,
+        systemPower
     ]
 }
 
 /// Full menu bar customization model persisted inside `~/.kktool/config.json`.
 public struct MenuBarConfig: Codable, Equatable, Sendable {
     public var showAppIcon: Bool
-    /// `"monogram"` (crisp `kk` badge), `"sfSymbol"`, or `"hidden"`.
+    /// `"monogram"` (crisp rounded badge), `"sfSymbol"`, `"customText"`, or `"hidden"`.
     public var iconStyle: String
+    /// Custom SF Symbol name used when `iconStyle == "sfSymbol"`.
+    public var customSymbolName: String
+    /// Custom short text (up to 4 characters) used for `"monogram"` badge or `"customText"` prefix.
+    public var customMonogramText: String
     /// Ordered list of all supported metrics with individual toggles.
     public var items: [MenuBarMetricItem]
     /// Separator between metrics: `" · "`, `" "`, or `" | "`.
@@ -67,24 +87,58 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
     /// Show a subtle monochrome SF symbol before each enabled metric.
     public var showIconsInMetrics: Bool
 
+    public static let defaultSymbolName: String = "square.grid.2x2"
+    public static let defaultMonogramText: String = "kk"
+    public static let validIconStyles: [String] = ["monogram", "sfSymbol", "customText", "hidden"]
+    public static let validSeparators: [String] = [" · ", " ", " | "]
+    public static let presetSymbolNames: [String] = [
+        "square.grid.2x2",
+        "command",
+        "sparkles",
+        "wrench.and.screwdriver",
+        "bolt.fill",
+        "cpu",
+        "gauge.with.needle",
+        "terminal",
+        "cube",
+        "wand.and.stars",
+        "circle.grid.2x2.fill",
+        "menubar.rectangle"
+    ]
+
+    public static func sanitizeSymbolName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? defaultSymbolName : trimmed
+    }
+
+    public static func sanitizeMonogramText(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = String(trimmed.prefix(4))
+        return clipped.isEmpty ? defaultMonogramText : clipped
+    }
+
     public init(
         showAppIcon: Bool = true,
         iconStyle: String = "monogram",
         items: [MenuBarMetricItem]? = nil,
         separator: String = " · ",
         compactFormat: Bool = false,
-        showIconsInMetrics: Bool = false
+        showIconsInMetrics: Bool = false,
+        customSymbolName: String = "square.grid.2x2",
+        customMonogramText: String = "kk"
     ) {
         let resolvedStyle: String
         if !showAppIcon || iconStyle == "hidden" {
             resolvedStyle = "hidden"
-        } else if iconStyle == "sfSymbol" {
-            resolvedStyle = "sfSymbol"
+        } else if Self.validIconStyles.contains(iconStyle) {
+            resolvedStyle = iconStyle
         } else {
             resolvedStyle = "monogram"
         }
         self.showAppIcon = resolvedStyle != "hidden"
         self.iconStyle = resolvedStyle
+        self.customSymbolName = Self.sanitizeSymbolName(customSymbolName)
+        self.customMonogramText = Self.sanitizeMonogramText(customMonogramText)
         self.items = items ?? Self.defaultItems(enabledSet: [
             MenuBarMetricID.activeTime,
             MenuBarMetricID.netSpeed,
@@ -97,8 +151,38 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
         self.showIconsInMetrics = showIconsInMetrics
     }
 
-    public static let validIconStyles: [String] = ["monogram", "sfSymbol", "hidden"]
-    public static let validSeparators: [String] = [" · ", " ", " | "]
+    private enum CodingKeys: String, CodingKey {
+        case showAppIcon
+        case iconStyle
+        case customSymbolName
+        case customMonogramText
+        case items
+        case separator
+        case compactFormat
+        case showIconsInMetrics
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedShow = try c.decodeIfPresent(Bool.self, forKey: .showAppIcon) ?? true
+        let decodedStyle = try c.decodeIfPresent(String.self, forKey: .iconStyle) ?? "monogram"
+        let decodedSymbol = try c.decodeIfPresent(String.self, forKey: .customSymbolName) ?? Self.defaultSymbolName
+        let decodedMonogram = try c.decodeIfPresent(String.self, forKey: .customMonogramText) ?? Self.defaultMonogramText
+        let decodedItems = try c.decodeIfPresent([MenuBarMetricItem].self, forKey: .items)
+        let decodedSeparator = try c.decodeIfPresent(String.self, forKey: .separator) ?? " · "
+        let decodedCompact = try c.decodeIfPresent(Bool.self, forKey: .compactFormat) ?? false
+        let decodedShowIcons = try c.decodeIfPresent(Bool.self, forKey: .showIconsInMetrics) ?? false
+        self.init(
+            showAppIcon: decodedShow,
+            iconStyle: decodedStyle,
+            items: decodedItems,
+            separator: decodedSeparator,
+            compactFormat: decodedCompact,
+            showIconsInMetrics: decodedShowIcons,
+            customSymbolName: decodedSymbol,
+            customMonogramText: decodedMonogram
+        )
+    }
 
     public static func defaultItems(enabledSet: Set<String>) -> [MenuBarMetricItem] {
         MenuBarMetricID.defaultOrder.map { id in
@@ -120,7 +204,9 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
             items: defaultItems(enabledSet: enabled),
             separator: " · ",
             compactFormat: false,
-            showIconsInMetrics: false
+            showIconsInMetrics: false,
+            customSymbolName: defaultSymbolName,
+            customMonogramText: defaultMonogramText
         )
     }
 
@@ -152,7 +238,9 @@ public struct MenuBarConfig: Codable, Equatable, Sendable {
             items: merged,
             separator: Self.validSeparators.contains(separator) ? separator : " · ",
             compactFormat: compactFormat,
-            showIconsInMetrics: showIconsInMetrics
+            showIconsInMetrics: showIconsInMetrics,
+            customSymbolName: Self.sanitizeSymbolName(customSymbolName),
+            customMonogramText: Self.sanitizeMonogramText(customMonogramText)
         )
     }
 
@@ -341,10 +429,12 @@ public struct SettingsSnapshot: Codable, Equatable, Sendable {
             usageDayBoundaryHour: 4,
             clipboardMaxItems: 500,
             clipboardExcludedBundles: [
-                "com.bitwarden.desktop",
+                "com.apple.Passwords",
                 "com.apple.keychainaccess",
+                "com.bitwarden.desktop",
                 "com.1password.1password",
-                "com.agilebits.onepassword7"
+                "com.agilebits.onepassword7",
+                "org.keepassxc.keepassxc"
             ],
             menuBarWidgets: defaultConfig.enabledMetricIDs,
             menuBarConfig: defaultConfig,
@@ -670,6 +760,8 @@ public final class SettingsStore: ObservableObject {
                 var partial = MenuBarConfig.makeDefault()
                 if let showIcon = configObj["showAppIcon"] as? Bool { partial.showAppIcon = showIcon }
                 if let style = configObj["iconStyle"] as? String { partial.iconStyle = style }
+                if let sym = configObj["customSymbolName"] as? String { partial.customSymbolName = sym }
+                if let mono = configObj["customMonogramText"] as? String { partial.customMonogramText = mono }
                 if let sep = configObj["separator"] as? String { partial.separator = sep }
                 if let compact = configObj["compactFormat"] as? Bool { partial.compactFormat = compact }
                 if let showIcons = configObj["showIconsInMetrics"] as? Bool { partial.showIconsInMetrics = showIcons }

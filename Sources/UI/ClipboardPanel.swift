@@ -294,26 +294,16 @@ private struct ClipboardSpotlightView: View {
 
             // Filter Bar + Quick New Snippet Action
             HStack(spacing: KKSpace.xs) {
-                KKGlassControlGroup(spacing: KKSpace.xs) {
-                    HStack(spacing: KKSpace.xs) {
-                        ForEach(ClipboardFilter.allCases) { option in
-                            Button {
-                                filter = option
-                                refreshResults()
-                            } label: {
-                                Text(option.title)
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(
-                                KKGlassCapsuleButtonStyle(
-                                    isSelected: filter == option,
-                                    horizontalPadding: 10,
-                                    verticalPadding: 4
-                                )
-                            )
-                        }
-                    }
-                }
+                KKSegmentedControl(
+                    items: ClipboardFilter.allCases,
+                    selection: filter,
+                    onSelect: { option in
+                        filter = option
+                        refreshResults()
+                    },
+                    title: { $0.title }
+                )
+                .controlSize(.small)
 
                 Spacer()
 
@@ -327,7 +317,8 @@ private struct ClipboardSpotlightView: View {
                             .lineLimit(1)
                     }
                 }
-                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 9, verticalPadding: 4))
+                .buttonStyle(KKSecondaryButtonStyle())
+                .controlSize(.small)
 
                 Text(verbatim: "\(results.count) 条")
                     .font(KKFont.metaNumeric)
@@ -547,6 +538,12 @@ private struct ClipboardSpotlightView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    selectedIndex = index
+                    copySelected(plainTextOnly: false)
+                }
+            )
 
             if isHovered || isSelected {
                 Button {
@@ -556,8 +553,9 @@ private struct ClipboardSpotlightView: View {
                     Text("粘贴")
                         .lineLimit(1)
                 }
-                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: true, horizontalPadding: 8, verticalPadding: 3))
-                .help("粘贴到刚才的应用 (↩)")
+                .buttonStyle(KKPrimaryButtonStyle())
+                .controlSize(.small)
+                .help("粘贴到上一个应用 (↩)")
             } else if item.isPinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 10))
@@ -678,14 +676,11 @@ public struct ClipboardView: View {
                     KKSearchField(text: $query, placeholder: "搜索剪贴板历史或片段…")
                         .frame(minWidth: 180, maxWidth: 280)
 
-                    Picker("", selection: $filter) {
-                        ForEach(ClipboardFilter.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(minWidth: 210, maxWidth: 256)
+                    KKSegmentedControl(
+                        items: ClipboardFilter.allCases,
+                        selection: $filter,
+                        title: { $0.title }
+                    )
 
                     Spacer(minLength: KKSpace.xs)
 
@@ -700,16 +695,8 @@ public struct ClipboardView: View {
                     if items.isEmpty {
                         KKEmptyState(
                             icon: "doc.on.clipboard",
-                            title: query.isEmpty ? "剪贴板历史为空" : "未找到匹配内容",
-                            detail: query.isEmpty ? "复制文本、图片或文件后自动记录，已忽略密码管理器" : nil,
-                            actionTitle: query.isEmpty ? "新建片段" : "清空搜索"
-                        ) {
-                            if query.isEmpty {
-                                showingNewSnippet = true
-                            } else {
-                                query = ""
-                            }
-                        }
+                            title: query.isEmpty ? "剪贴板历史为空" : "未找到匹配内容"
+                        )
                         .frame(maxHeight: .infinity)
                     } else {
                         HStack(spacing: 0) {
@@ -722,6 +709,16 @@ public struct ClipboardView: View {
                                             embeddedRow(item, isSelected: selectedItem?.id == item.id)
                                         }
                                         .buttonStyle(.plain)
+                                        .simultaneousGesture(
+                                            TapGesture(count: 2).onEnded {
+                                                selectedItemID = item.id
+                                                if module.copyItemToPasteboard(item, plainTextOnly: false) {
+                                                    HUDToast.shared.show("已复制到剪贴板", style: .success)
+                                                } else {
+                                                    HUDToast.shared.show("原图片或文件已不存在", style: .warning)
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                                 .padding(KKSpace.sm)
@@ -1016,46 +1013,47 @@ private struct ClipboardItemPreviewPane: View {
 
                 Spacer()
 
-                KKGlassControlGroup(spacing: 6) {
-                    HStack(spacing: 6) {
-                        if item.contentType == .file {
-                            Button {
-                                onCopyPlainOnly()
-                            } label: {
-                                Text("复制路径")
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
-                            .help("仅复制文件路径文本（默认粘贴传递文件本身）")
+                HStack(spacing: 6) {
+                    if item.contentType == .file {
+                        Button {
+                            onCopyPlainOnly()
+                        } label: {
+                            Text("复制路径")
+                                .lineLimit(1)
                         }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .controlSize(.small)
+                        .help("仅复制文件路径文本")
+                    }
 
-                        if item.contentType == .text {
-                            if !richLabels.isEmpty {
-                                Button {
-                                    if showsPasteAction {
-                                        onPastePlain()
-                                    } else {
-                                        onCopyPlainOnly()
-                                    }
-                                } label: {
-                                    Text(showsPasteAction ? "纯文本粘贴" : "复制纯文本")
-                                        .lineLimit(1)
+                    if item.contentType == .text {
+                        if !richLabels.isEmpty {
+                            Button {
+                                if showsPasteAction {
+                                    onPastePlain()
+                                } else {
+                                    onCopyPlainOnly()
                                 }
-                                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
-                                .help("清除富文本样式，仅保留纯文本 (⇧↩)")
-                            }
-
-                            Button {
-                                useMonospace.toggle()
                             } label: {
-                                Text("等宽")
+                                Text(showsPasteAction ? "纯文本粘贴" : "复制纯文本")
                                     .lineLimit(1)
                             }
-                            .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: useMonospace, horizontalPadding: 8, verticalPadding: 3))
+                            .buttonStyle(KKSecondaryButtonStyle())
+                            .controlSize(.small)
+                            .help("去除格式，仅保留纯文本 (⇧↩)")
                         }
+
+                        Button {
+                            useMonospace.toggle()
+                        } label: {
+                            Text("等宽")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: useMonospace, horizontalPadding: 8, verticalPadding: 3))
                     }
                 }
             }
+            .frame(minHeight: 24)
             .padding(.horizontal, KKSpace.md)
             .padding(.vertical, 7)
 
@@ -1070,18 +1068,13 @@ private struct ClipboardItemPreviewPane: View {
                     }
 
                     if let swatchColor = item.parsedHexColor {
-                        HStack(spacing: KKSpace.sm) {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(nsColor: swatchColor))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
-                                )
-                                .frame(width: 28, height: 28)
-                            Text("颜色预览 \(item.textContent.trimmingCharacters(in: .whitespacesAndNewlines))")
-                                .font(KKFont.monoMetaNumeric)
-                                .foregroundStyle(KKTheme.textSecondary)
-                        }
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color(nsColor: swatchColor))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                            )
+                            .frame(width: 28, height: 28)
                     }
 
                     switch item.contentType {
@@ -1093,22 +1086,15 @@ private struct ClipboardItemPreviewPane: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case .image:
                         if let nsImg = loadedImage {
-                            VStack(alignment: .leading, spacing: KKSpace.xs) {
-                                Image(nsImage: nsImg)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(maxWidth: .infinity, maxHeight: 280)
-                                    .clipShape(RoundedRectangle(cornerRadius: KKSpace.radiusGroup, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: KKSpace.radiusGroup, style: .continuous)
-                                            .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
-                                    )
-                                if let dim = imageDimensionLabel {
-                                    Text(verbatim: "分辨率 \(dim)")
-                                        .font(KKFont.metaNumeric)
-                                        .foregroundStyle(KKTheme.textTertiary)
-                                }
-                            }
+                            Image(nsImage: nsImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: KKSpace.radiusGroup, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: KKSpace.radiusGroup, style: .continuous)
+                                        .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
+                                )
                         } else {
                             Text("图片文件不可用")
                                 .font(KKFont.meta)
@@ -1195,57 +1181,56 @@ private struct ClipboardItemPreviewPane: View {
                 .frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
 
-                KKGlassControlGroup(spacing: KKSpace.xs) {
-                    HStack(spacing: KKSpace.xs) {
-                        Button(item.isPinned ? "取消置顶" : "置顶") {
-                            onTogglePin()
+                HStack(spacing: KKSpace.xs) {
+                    Button(item.isPinned ? "取消置顶" : "置顶") {
+                        onTogglePin()
+                    }
+                    .buttonStyle(KKSecondaryButtonStyle())
+                    .controlSize(.small)
+
+                    if let onEdit {
+                        Button("编辑") {
+                            onEdit()
+                        }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .controlSize(.small)
+                    }
+
+                    if showsPasteAction {
+                        Button("复制") {
+                            onCopyOnly()
                         }
                         .buttonStyle(KKSecondaryButtonStyle())
                         .controlSize(.small)
 
-                        if let onEdit {
-                            Button("编辑") {
-                                onEdit()
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .controlSize(.small)
+                        Button("粘贴") {
+                            onPaste()
                         }
-
-                        if showsPasteAction {
-                            Button("复制") {
-                                onCopyOnly()
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .controlSize(.small)
-
-                            Button("粘贴") {
-                                onPaste()
-                            }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .controlSize(.small)
-                        } else {
-                            Button("复制") {
-                                onCopyOnly()
-                            }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .controlSize(.small)
-                        }
-
-                        Button {
-                            onDelete()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(item.isPinned ? KKTheme.statusDanger : KKTheme.textSecondary)
-                                .frame(width: 14, height: 14)
-                        }
-                        .buttonStyle(KKIconGlassButtonStyle())
+                        .buttonStyle(KKPrimaryButtonStyle())
                         .controlSize(.small)
-                        .help(item.isPinned ? "删除置顶片段" : "删除条目")
-                        .accessibilityLabel(item.isPinned ? "删除置顶片段" : "删除条目")
+                    } else {
+                        Button("复制") {
+                            onCopyOnly()
+                        }
+                        .buttonStyle(KKPrimaryButtonStyle())
+                        .controlSize(.small)
                     }
+
+                    Button {
+                        onDelete()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(item.isPinned ? KKTheme.statusDanger : KKTheme.textSecondary)
+                            .frame(width: 14, height: 14)
+                    }
+                    .buttonStyle(KKIconGlassButtonStyle())
+                    .controlSize(.small)
+                    .help(item.isPinned ? "删除置顶片段" : "删除记录")
+                    .accessibilityLabel(item.isPinned ? "删除置顶片段" : "删除记录")
                 }
             }
+            .frame(minHeight: 30)
             .padding(.horizontal, KKSpace.md)
             .padding(.vertical, 10)
         }
@@ -1298,17 +1283,15 @@ private struct SnippetEditorSheet: View {
 
             HStack {
                 Spacer()
-                KKGlassControlGroup(spacing: KKSpace.sm) {
-                    HStack(spacing: KKSpace.sm) {
-                        Button("取消") { dismiss() }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                        Button("保存") {
-                            onSave(title, content)
-                            dismiss()
-                        }
-                        .buttonStyle(KKPrimaryButtonStyle())
-                        .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HStack(spacing: KKSpace.sm) {
+                    Button("取消") { dismiss() }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                    Button("保存") {
+                        onSave(title, content)
+                        dismiss()
                     }
+                    .buttonStyle(KKPrimaryButtonStyle())
+                    .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

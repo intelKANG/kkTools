@@ -77,6 +77,34 @@ public enum CaptureAnnotationTool: String, CaseIterable, Codable, Hashable, Iden
     }
 }
 
+public enum CaptureMosaicStyle: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case pixelate
+    case frostedGlass
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .pixelate: return "方块"
+        case .frostedGlass: return "磨砂"
+        }
+    }
+
+    public var fullTitle: String {
+        switch self {
+        case .pixelate: return "方块模糊"
+        case .frostedGlass: return "磨砂玻璃"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .pixelate: return "squareshape.split.3x3"
+        case .frostedGlass: return "drop.halffull"
+        }
+    }
+}
+
 public enum CaptureImageFormat: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case png
     case jpeg
@@ -145,7 +173,8 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
     case text
     case number
     case mosaic
-    case ocrQR
+    case ocr
+    case qr
     case undo
     case redo
     case pin
@@ -178,7 +207,8 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
     public var displayTitle: String {
         if let tool = annotationTool { return tool.displayTitle }
         switch self {
-        case .ocrQR: return "OCR / 二维码"
+        case .ocr: return "识别文字 (OCR)"
+        case .qr: return "识别二维码"
         case .undo: return "撤销"
         case .redo: return "重做"
         case .pin: return "钉至桌面"
@@ -193,7 +223,8 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
     public var symbolName: String {
         if let tool = annotationTool { return tool.symbolName }
         switch self {
-        case .ocrQR: return "text.viewfinder"
+        case .ocr: return "text.viewfinder"
+        case .qr: return "qrcode.viewfinder"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
         case .pin: return "pin"
@@ -208,7 +239,8 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
     public var shortcutHint: String {
         if let tool = annotationTool { return tool.defaultKeyHint }
         switch self {
-        case .ocrQR: return ""
+        case .ocr: return ""
+        case .qr: return ""
         case .undo: return "⌘Z"
         case .redo: return "⇧⌘Z"
         case .pin: return "P"
@@ -222,7 +254,7 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
 
     public var defaultPlacement: CaptureToolPlacement {
         switch self {
-        case .rect, .ellipse, .line, .arrow, .brush, .highlight, .text, .number, .mosaic, .ocrQR, .undo, .redo, .pin:
+        case .rect, .ellipse, .line, .arrow, .brush, .highlight, .text, .number, .mosaic, .ocr, .qr, .undo, .redo, .pin:
             return .toolbar
         case .airDrop, .copyKeep, .save, .saveAs:
             return .menu
@@ -234,7 +266,7 @@ public enum CaptureToolbarItemID: String, CaseIterable, Codable, Hashable, Ident
     }
 
     public static var actionItems: [CaptureToolbarItemID] {
-        [.ocrQR, .undo, .redo, .pin, .airDrop, .copyKeep, .save, .saveAs]
+        [.ocr, .qr, .undo, .redo, .pin, .airDrop, .copyKeep, .save, .saveAs]
     }
 }
 
@@ -246,6 +278,7 @@ public struct CaptureConfig: Codable, Equatable, Sendable {
     public var rightClickToCancel: Bool
     public var addBorder1px: Bool
     public var defaultCornerRadius: CGFloat
+    public var defaultMosaicStyle: CaptureMosaicStyle
     public var imageFormat: CaptureImageFormat
     public var saveDirectoryPath: String
     public var doubleClickAction: CaptureFinishAction
@@ -276,6 +309,7 @@ public struct CaptureConfig: Codable, Equatable, Sendable {
         rightClickToCancel: Bool = true,
         addBorder1px: Bool = false,
         defaultCornerRadius: CGFloat = 0,
+        defaultMosaicStyle: CaptureMosaicStyle = .pixelate,
         imageFormat: CaptureImageFormat = .png,
         saveDirectoryPath: String = CaptureConfig.defaultSaveDirectoryPath,
         doubleClickAction: CaptureFinishAction = .copy,
@@ -290,14 +324,21 @@ public struct CaptureConfig: Codable, Equatable, Sendable {
         self.rightClickToCancel = rightClickToCancel
         self.addBorder1px = addBorder1px
         self.defaultCornerRadius = max(0, min(28, defaultCornerRadius))
+        self.defaultMosaicStyle = defaultMosaicStyle
         self.imageFormat = imageFormat
         self.saveDirectoryPath = saveDirectoryPath.isEmpty ? Self.defaultSaveDirectoryPath : saveDirectoryPath
         self.doubleClickAction = doubleClickAction
         self.finishAction = finishAction
         self.delaySeconds = Self.validDelayOptions.contains(delaySeconds) ? delaySeconds : 0
         var merged = Self.defaultPlacements()
-        for (k, v) in toolPlacements {
+        if let legacyOCR = toolPlacements["ocrQR"], toolPlacements[CaptureToolbarItemID.ocr.rawValue] == nil {
+            merged[CaptureToolbarItemID.ocr.rawValue] = legacyOCR
+        }
+        for (k, v) in toolPlacements where k != "ocrQR" {
             merged[k] = v
+        }
+        if merged[CaptureToolbarItemID.qr.rawValue] == nil {
+            merged[CaptureToolbarItemID.qr.rawValue] = .toolbar
         }
         self.toolPlacements = merged
     }
@@ -323,6 +364,7 @@ public struct CaptureConfig: Codable, Equatable, Sendable {
         self.rightClickToCancel = try c.decodeIfPresent(Bool.self, forKey: .rightClickToCancel) ?? true
         self.addBorder1px = try c.decodeIfPresent(Bool.self, forKey: .addBorder1px) ?? false
         self.defaultCornerRadius = max(0, min(28, try c.decodeIfPresent(CGFloat.self, forKey: .defaultCornerRadius) ?? 0))
+        self.defaultMosaicStyle = try c.decodeIfPresent(CaptureMosaicStyle.self, forKey: .defaultMosaicStyle) ?? .pixelate
         self.imageFormat = try c.decodeIfPresent(CaptureImageFormat.self, forKey: .imageFormat) ?? .png
         let savedPath = try c.decodeIfPresent(String.self, forKey: .saveDirectoryPath) ?? Self.defaultSaveDirectoryPath
         self.saveDirectoryPath = savedPath.isEmpty ? Self.defaultSaveDirectoryPath : savedPath
@@ -332,9 +374,15 @@ public struct CaptureConfig: Codable, Equatable, Sendable {
         self.delaySeconds = Self.validDelayOptions.contains(rawDelay) ? rawDelay : 0
         var merged = Self.defaultPlacements()
         if let saved = try c.decodeIfPresent([String: CaptureToolPlacement].self, forKey: .toolPlacements) {
-            for (k, v) in saved {
+            if let legacyOCR = saved["ocrQR"], saved[CaptureToolbarItemID.ocr.rawValue] == nil {
+                merged[CaptureToolbarItemID.ocr.rawValue] = legacyOCR
+            }
+            for (k, v) in saved where k != "ocrQR" {
                 merged[k] = v
             }
+        }
+        if merged[CaptureToolbarItemID.qr.rawValue] == nil {
+            merged[CaptureToolbarItemID.qr.rawValue] = .toolbar
         }
         self.toolPlacements = merged
     }
@@ -351,6 +399,7 @@ public struct CaptureAnnotation: Equatable, Sendable {
     public var number: Int?
     public var colorHex: String
     public var lineWidth: CGFloat
+    public var mosaicStyle: CaptureMosaicStyle = .pixelate
 
     public static let paletteHexes: [String] = [
         "#EF4444", // Red
@@ -372,7 +421,8 @@ public struct CaptureAnnotation: Equatable, Sendable {
         text: String? = nil,
         number: Int? = nil,
         colorHex: String = "#EF4444",
-        lineWidth: CGFloat = 2.5
+        lineWidth: CGFloat = 2.5,
+        mosaicStyle: CaptureMosaicStyle = .pixelate
     ) {
         self.tool = tool
         self.start = start
@@ -382,6 +432,7 @@ public struct CaptureAnnotation: Equatable, Sendable {
         self.number = number
         self.colorHex = colorHex
         self.lineWidth = lineWidth
+        self.mosaicStyle = mosaicStyle
     }
 }
 
@@ -447,7 +498,7 @@ public enum CaptureRenderer {
 
         ctx.draw(cgImage, in: bounds)
 
-        // Lazy pixellated mosaic source image (computed once only if any `.mosaic` annotation exists)
+        // Lazy mosaic source images (computed once per parameter only if `.mosaic` annotations exist)
         var pixellatedCache: [Int: CGImage] = [:]
         func pixellatedImage(blockPx: Int) -> CGImage? {
             if let hit = pixellatedCache[blockPx] { return hit }
@@ -460,6 +511,24 @@ public enum CaptureRenderer {
             let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
             if let rendered = ciCtx.createCGImage(out, from: ciInput.extent) {
                 pixellatedCache[blockPx] = rendered
+                return rendered
+            }
+            return nil
+        }
+
+        var frostedCache: [Int: CGImage] = [:]
+        func frostedImage(radiusPx: CGFloat) -> CGImage? {
+            let key = max(1, Int(round(radiusPx * 10)))
+            if let hit = frostedCache[key] { return hit }
+            let ciInput = CIImage(cgImage: cgImage)
+            let clamped = ciInput.clampedToExtent()
+            guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+            filter.setValue(clamped, forKey: kCIInputImageKey)
+            filter.setValue(radiusPx, forKey: kCIInputRadiusKey)
+            guard let out = filter.outputImage?.cropped(to: ciInput.extent) else { return nil }
+            let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
+            if let rendered = ciCtx.createCGImage(out, from: ciInput.extent) {
+                frostedCache[key] = rendered
                 return rendered
             }
             return nil
@@ -577,12 +646,25 @@ public enum CaptureRenderer {
                     height: abs(p2.y - p1.y)
                 )
                 guard r.width >= 2, r.height >= 2 else { continue }
-                let blockPx = Int(round(max(8.0, ann.lineWidth * 4.0) * scale))
-                if let mosaicImg = pixellatedImage(blockPx: blockPx) {
-                    ctx.saveGState()
-                    ctx.clip(to: r)
-                    ctx.draw(mosaicImg, in: bounds)
-                    ctx.restoreGState()
+                switch ann.mosaicStyle {
+                case .pixelate:
+                    let blockPx = Int(round(max(8.0, ann.lineWidth * 4.0) * scale))
+                    if let mosaicImg = pixellatedImage(blockPx: blockPx) {
+                        ctx.saveGState()
+                        ctx.clip(to: r)
+                        ctx.draw(mosaicImg, in: bounds)
+                        ctx.restoreGState()
+                    }
+                case .frostedGlass:
+                    let radiusPx = max(8.0, ann.lineWidth * 4.5) * scale
+                    if let blurImg = frostedImage(radiusPx: radiusPx) {
+                        ctx.saveGState()
+                        ctx.clip(to: r)
+                        ctx.draw(blurImg, in: bounds)
+                        ctx.setFillColor(CGColor(gray: 1.0, alpha: 0.08))
+                        ctx.fill(r)
+                        ctx.restoreGState()
+                    }
                 }
 
             case .number:

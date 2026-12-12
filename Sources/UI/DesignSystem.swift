@@ -485,27 +485,18 @@ public struct KKVisualEffectView: NSViewRepresentable {
 
 // MARK: - SwiftUI Liquid Glass Primitives (Floating Panels & Controls ONLY — No Glass-on-Glass!)
 
-/// Groups adjacent Liquid Glass buttons, capsules, or segmented controls inside `GlassEffectContainer(spacing:)`
-/// on macOS 26+ for unified fluid merging and single-pass GPU rendering.
-///
-/// - Important: Use ONLY for floating toolbar controls, segmented glass pills, and floating panel action groups.
+/// Lightweight layout wrapper retained for call-site compatibility.
+/// Deliberately avoids macOS 26 `GlassEffectContainer` morphing so adjacent controls stay crisp and never merge into blobs.
 public struct KKGlassControlGroup<Content: View>: View {
-    private let spacing: CGFloat?
     private let content: Content
 
     public init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
+        _ = spacing
         self.content = content()
     }
 
     public var body: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content
-            }
-        } else {
-            content
-        }
+        content
     }
 }
 
@@ -654,63 +645,57 @@ public extension View {
         }
     }
 
-    /// Pins a floating sub-bar (e.g. search bar or filter strip) at the top of a scrollable view using
-    /// `.safeAreaInset(edge: .top)` so content smoothly scrolls underneath with native refraction on macOS 26+.
+    /// Pins a clean non-overlapping sub-bar (e.g. category/search strip) above a scrollable view
+    /// so scrolled cards clip cleanly at the hairline divider and never bleed behind floating buttons.
     @ViewBuilder
     func kkFloatingTopBar<Bar: View>(@ViewBuilder bar: () -> Bar) -> some View {
-        if #available(macOS 26.0, *) {
+        VStack(spacing: 0) {
+            bar()
+                .padding(.horizontal, KKSpace.workspacePadding)
+                .padding(.top, KKSpace.xs)
+                .padding(.bottom, KKSpace.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(KKTheme.windowBackground)
+
+            KKHairlineDivider()
+
             self
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    GlassEffectContainer(spacing: KKSpace.sm) {
-                        bar()
-                    }
-                    .padding(.horizontal, KKSpace.workspacePadding)
-                    .padding(.vertical, KKSpace.sm)
-                }
-        } else {
-            self
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        bar()
-                            .padding(.horizontal, KKSpace.workspacePadding)
-                            .padding(.vertical, KKSpace.sm)
-                        Divider()
-                    }
-                    .background(.bar)
-                }
+                .clipped()
         }
     }
 }
 
-// MARK: - Native Floating Page Shell (Aligned with Top-Left Liquid Glass Sidebar Toggle + Scroll-Under Refraction)
+// MARK: - Native Unified Page Shell (Clean Toolbar + Clipped Scroll Region)
 
 /// Unified detail page shell for `DashboardWindow` views.
 ///
-/// Places the page title and trailing action group natively in the transparent unified toolbar (aligned horizontally
-/// with macOS 26's native top-left Liquid Glass sidebar toggle button, with `.sharedBackgroundVisibility(.hidden)` so
-/// controls render cleanly inside `GlassEffectContainer`), while `ScrollView` content glides smoothly underneath with
-/// `.scrollEdgeEffectStyle(.soft, for: .top)`.
-public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
-    private let title: String
+/// Omits the redundant top-left page title (already highlighted in the left sidebar) and instead allows
+/// pages with sub-tabs to host their switcher cleanly in the leading toolbar slot, with primary actions
+/// on the trailing side. Content is clipped cleanly below the toolbar so scrolling never overlaps controls.
+public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>: View {
     private let scrollable: Bool
+    private let leading: Leading
     private let trailing: Trailing
     private let content: Content
 
     public init(
-        _ title: String,
         scrollable: Bool = true,
+        @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder content: () -> Content
     ) {
-        self.title = title
         self.scrollable = scrollable
+        self.leading = leading()
         self.trailing = trailing()
         self.content = content()
     }
 
     public var body: some View {
-        let baseContent = Group {
+        let baseContent = VStack(spacing: 0) {
+            // Prevents macOS ScrollView from bleeding behind the transparent unified toolbar.
+            KKHairlineDivider()
+                .opacity(0.65)
+
             if scrollable {
                 ScrollView {
                     VStack(alignment: .leading, spacing: KKSpace.lg) {
@@ -718,12 +703,13 @@ public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, KKSpace.workspacePadding)
-                    .padding(.top, KKSpace.sm)
+                    .padding(.top, KKSpace.md)
                     .padding(.bottom, KKSpace.lg)
                 }
-                .kkSoftScrollEdge(.top)
+                .clipped()
             } else {
                 content
+                    .clipped()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -731,25 +717,26 @@ public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
         if #available(macOS 26.0, *) {
             baseContent
                 .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        Text(title)
-                            .font(KKFont.title)
-                            .foregroundStyle(KKTheme.textPrimary)
-                            .lineLimit(1)
+                    if Leading.self != EmptyView.self {
+                        ToolbarItem(placement: .navigation) {
+                            HStack(spacing: KKSpace.sm) {
+                                leading
+                            }
+                            .controlSize(.regular)
                             .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
                     }
-                    .sharedBackgroundVisibility(.hidden)
 
                     if Trailing.self != EmptyView.self {
                         ToolbarSpacer(.flexible)
 
                         ToolbarItem(placement: .primaryAction) {
-                            GlassEffectContainer(spacing: KKSpace.sm) {
-                                HStack(spacing: KKSpace.sm) {
-                                    trailing
-                                }
-                                .controlSize(.regular)
+                            HStack(spacing: KKSpace.sm) {
+                                trailing
                             }
+                            .controlSize(.regular)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                         .sharedBackgroundVisibility(.hidden)
                     }
@@ -757,12 +744,14 @@ public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
         } else {
             baseContent
                 .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        Text(title)
-                            .font(KKFont.title)
-                            .foregroundStyle(KKTheme.textPrimary)
-                            .lineLimit(1)
+                    if Leading.self != EmptyView.self {
+                        ToolbarItem(placement: .navigation) {
+                            HStack(spacing: KKSpace.sm) {
+                                leading
+                            }
+                            .controlSize(.regular)
                             .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
 
                     if Trailing.self != EmptyView.self {
@@ -775,6 +764,7 @@ public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
                                 trailing
                             }
                             .controlSize(.regular)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                 }
@@ -782,14 +772,43 @@ public struct KKFloatingPageShell<Trailing: View, Content: View>: View {
     }
 }
 
-public extension KKFloatingPageShell where Trailing == EmptyView {
+public extension KKFloatingPageShell where Leading == EmptyView {
     init(
         _ title: String,
         scrollable: Bool = true,
+        @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder content: () -> Content
     ) {
-        self.title = title
+        _ = title
         self.scrollable = scrollable
+        self.leading = EmptyView()
+        self.trailing = trailing()
+        self.content = content()
+    }
+}
+
+public extension KKFloatingPageShell where Leading == EmptyView, Trailing == EmptyView {
+    init(
+        _ title: String = "",
+        scrollable: Bool = true,
+        @ViewBuilder content: () -> Content
+    ) {
+        _ = title
+        self.scrollable = scrollable
+        self.leading = EmptyView()
+        self.trailing = EmptyView()
+        self.content = content()
+    }
+}
+
+public extension KKFloatingPageShell where Trailing == EmptyView {
+    init(
+        scrollable: Bool = true,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.scrollable = scrollable
+        self.leading = leading()
         self.trailing = EmptyView()
         self.content = content()
     }
@@ -1115,7 +1134,7 @@ public struct KKHelpTipsList: View {
     }
 }
 
-/// Native capsule search field with leading magnifying glass and trailing clear button.
+/// Crisp rounded-rect search field with leading magnifying glass and trailing clear button.
 public struct KKSearchField: View {
     @Binding private var text: String
     private let placeholder: String
@@ -1126,6 +1145,7 @@ public struct KKSearchField: View {
     }
 
     public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
         HStack(spacing: KKSpace.xs + 2) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
@@ -1148,14 +1168,132 @@ public struct KKSearchField: View {
         }
         .padding(.horizontal, KKSpace.sm + 2)
         .padding(.vertical, 6)
-        .background(
-            Capsule()
-                .fill(Color.primary.opacity(0.06))
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
-        )
+        .background(shape.fill(Color.primary.opacity(0.06)))
+        .overlay(shape.strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75))
+    }
+}
+
+// MARK: - Unified Segmented Control
+
+/// Unified crisp segmented control for toolbar mode switchers, sub-tabs, and compact popovers.
+/// Uses a single continuous rounded track with clean non-merging inner pills (zero Liquid Glass blob distortion).
+public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @State private var hoveredID: Item.ID?
+
+    private let items: [Item]
+    private let selection: Item?
+    private let onSelect: (Item) -> Void
+    private let title: (Item) -> String
+    private let icon: ((Item) -> String?)?
+    private let equalWidth: Bool
+
+    public init(
+        items: [Item],
+        selection: Binding<Item>,
+        equalWidth: Bool = false,
+        title: @escaping (Item) -> String,
+        icon: ((Item) -> String?)? = nil
+    ) {
+        self.items = items
+        self.selection = selection.wrappedValue
+        self.onSelect = { newValue in
+            selection.wrappedValue = newValue
+        }
+        self.equalWidth = equalWidth
+        self.title = title
+        self.icon = icon
+    }
+
+    public init(
+        items: [Item],
+        selection: Item?,
+        equalWidth: Bool = false,
+        onSelect: @escaping (Item) -> Void,
+        title: @escaping (Item) -> String,
+        icon: ((Item) -> String?)? = nil
+    ) {
+        self.items = items
+        self.selection = selection
+        self.equalWidth = equalWidth
+        self.onSelect = onSelect
+        self.title = title
+        self.icon = icon
+    }
+
+    private var isCompact: Bool {
+        controlSize == .small || controlSize == .mini
+    }
+
+    public var body: some View {
+        let trackShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let pillShape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let isSelected = item == selection
+                let isHovered = hoveredID == item.id && !isSelected && isEnabled
+                let symbolName = icon?(item)
+
+                Button {
+                    guard item != selection else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        onSelect(item)
+                    }
+                } label: {
+                    HStack(spacing: isCompact ? 4 : 5) {
+                        if let symbolName, !symbolName.isEmpty {
+                            Image(systemName: symbolName)
+                                .font(.system(size: isCompact ? 10.5 : 11.5, weight: isSelected ? .semibold : .medium))
+                        }
+                        Text(title(item))
+                            .font(isCompact ? KKFont.metaMedium : KKFont.bodyMedium)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(maxWidth: equalWidth ? .infinity : nil)
+                    .foregroundStyle(segmentForeground(isSelected: isSelected, isHovered: isHovered))
+                    .padding(.horizontal, isCompact ? 8 : 10)
+                    .padding(.vertical, isCompact ? 3.5 : 4.5)
+                    .background(
+                        pillShape.fill(segmentBackground(isSelected: isSelected, isHovered: isHovered))
+                    )
+                    .contentShape(pillShape)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        if hovering {
+                            hoveredID = item.id
+                        } else if hoveredID == item.id {
+                            hoveredID = nil
+                        }
+                    }
+                }
+            }
+        }
+        .padding(2.5)
+        .background(trackShape.fill(Color.primary.opacity(0.07)))
+        .overlay(trackShape.strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75))
+        .fixedSize(horizontal: true, vertical: false)
+        .animation(.easeOut(duration: 0.16), value: selection)
+    }
+
+    private func segmentForeground(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected {
+            return Color.white.opacity(isEnabled ? 1.0 : 0.75)
+        }
+        let base = isHovered ? KKTheme.textPrimary : KKTheme.textSecondary
+        return base.opacity(isEnabled ? 1.0 : 0.45)
+    }
+
+    private func segmentBackground(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected {
+            return KKTheme.accent.opacity(isEnabled ? 1.0 : 0.45)
+        }
+        return isHovered ? Color.primary.opacity(0.06) : Color.clear
     }
 }
 
@@ -1345,100 +1483,294 @@ public struct KKEmptyState: View {
     }
 }
 
-// MARK: - Native Liquid Glass Button Styles (macOS 26+ Native Glass + Clean macOS 14/15 Fallback)
+// MARK: - Unified Button Styles (Consistent Continuous Rounded-Rect Geometry — Zero Gooey Glass)
 
-public struct KKPrimaryButtonStyle: PrimitiveButtonStyle {
-    public init() {}
+private struct KKStandardButtonChrome<Label: View>: View {
+    enum Variant {
+        case primary
+        case secondary
+        case destructive
+    }
 
-    public func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-                    .font(KKFont.bodyMedium)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @State private var isHovered = false
+
+    let variant: Variant
+    let isPressed: Bool
+    let label: Label
+
+    private var isCompact: Bool {
+        controlSize == .small || controlSize == .mini
+    }
+
+    private var isLarge: Bool {
+        controlSize == .large || controlSize == .extraLarge
+    }
+
+    private var cornerRadius: CGFloat {
+        isCompact ? 7 : 8
+    }
+
+    private var horizontalPadding: CGFloat {
+        if isCompact { return 10 }
+        if isLarge { return 16 }
+        return 12
+    }
+
+    private var verticalPadding: CGFloat {
+        if isCompact { return 4 }
+        if isLarge { return 8 }
+        return 6
+    }
+
+    private var minHeight: CGFloat {
+        if isCompact { return 24 }
+        if isLarge { return 34 }
+        return 28
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        label
+            .font(isCompact ? KKFont.metaMedium : KKFont.bodyMedium)
+            .foregroundStyle(foregroundColor)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(minHeight: minHeight)
+            .background(shape.fill(backgroundColor))
+            .overlay(
+                shape.strokeBorder(borderColor, lineWidth: variant == .primary ? 0.5 : 0.75)
+            )
+            .contentShape(shape)
+            .scaleEffect(isPressed && isEnabled ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
             }
-            .buttonStyle(.glassProminent)
-            .tint(KKTheme.accent)
-        } else {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(KKLegacyPrimaryButtonStyle())
+    }
+
+    private var foregroundColor: Color {
+        switch variant {
+        case .primary:
+            return Color.white.opacity(isEnabled ? 1.0 : 0.72)
+        case .secondary:
+            return KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.42)
+        case .destructive:
+            return KKTheme.statusDanger.opacity(isEnabled ? 1.0 : 0.42)
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch variant {
+        case .primary:
+            if !isEnabled { return KKTheme.accent.opacity(0.42) }
+            if isPressed { return KKTheme.accent.opacity(0.82) }
+            if isHovered { return KKTheme.accent.opacity(0.92) }
+            return KKTheme.accent
+        case .secondary:
+            if !isEnabled { return Color.primary.opacity(0.04) }
+            if isPressed { return Color.primary.opacity(0.13) }
+            if isHovered { return Color.primary.opacity(0.095) }
+            return Color.primary.opacity(0.06)
+        case .destructive:
+            if !isEnabled { return KKTheme.statusDanger.opacity(0.05) }
+            if isPressed { return KKTheme.statusDanger.opacity(0.18) }
+            if isHovered { return KKTheme.statusDanger.opacity(0.13) }
+            return KKTheme.statusDanger.opacity(0.085)
+        }
+    }
+
+    private var borderColor: Color {
+        switch variant {
+        case .primary:
+            return Color.white.opacity(isEnabled ? 0.12 : 0.0)
+        case .secondary:
+            if !isEnabled { return KKTheme.hairlineSeparator.opacity(0.6) }
+            return isHovered ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator
+        case .destructive:
+            if !isEnabled { return KKTheme.statusDanger.opacity(0.14) }
+            return KKTheme.statusDanger.opacity(isHovered ? 0.36 : 0.24)
         }
     }
 }
 
-public struct KKSecondaryButtonStyle: PrimitiveButtonStyle {
+public struct KKPrimaryButtonStyle: ButtonStyle {
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-                    .font(KKFont.bodyMedium)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(.glass)
-            .tint(nil)
-        } else {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(KKLegacySecondaryButtonStyle())
-        }
+        KKStandardButtonChrome(
+            variant: .primary,
+            isPressed: configuration.isPressed,
+            label: configuration.label
+        )
     }
 }
 
-public struct KKDestructiveButtonStyle: PrimitiveButtonStyle {
+public struct KKSecondaryButtonStyle: ButtonStyle {
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            Button(role: configuration.role ?? .destructive, action: configuration.trigger) {
-                configuration.label
-                    .font(KKFont.bodyMedium)
-                    .foregroundStyle(KKTheme.statusDanger)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(.glass)
-            .tint(nil)
-        } else {
-            Button(role: configuration.role ?? .destructive, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(KKLegacyDestructiveButtonStyle())
-        }
+        KKStandardButtonChrome(
+            variant: .secondary,
+            isPressed: configuration.isPressed,
+            label: configuration.label
+        )
     }
 }
 
-/// Compact circular/capsule Liquid Glass icon button style (e.g. `?` help button or icon-only toolbar action).
-public struct KKIconGlassButtonStyle: PrimitiveButtonStyle {
+public struct KKDestructiveButtonStyle: ButtonStyle {
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .tint(nil)
-        } else {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(KKLegacyIconButtonStyle())
-        }
+        KKStandardButtonChrome(
+            variant: .destructive,
+            isPressed: configuration.isPressed,
+            label: configuration.label
+        )
     }
 }
 
-/// Equal-width flexible capsule button style for segmented/preset rows (e.g. MenuBar Caffeinate & Fan presets).
-/// Uses native `.glassProminent` (high-contrast active state) and `.glass` on macOS 26+, with high-contrast
-/// accent/translucent capsule fallback on macOS 14/15 (never opaque `controlBackgroundColor`).
-public struct KKEqualWidthSecondaryButtonStyle: PrimitiveButtonStyle {
+private struct KKIconButtonChrome<Label: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @State private var isHovered = false
+
+    let isPressed: Bool
+    let label: Label
+
+    private var isCompact: Bool {
+        controlSize == .small || controlSize == .mini
+    }
+
+    private var isLarge: Bool {
+        controlSize == .large || controlSize == .extraLarge
+    }
+
+    private var cornerRadius: CGFloat {
+        if isCompact { return 6 }
+        if isLarge { return 8 }
+        return 7
+    }
+
+    private var padding: CGFloat {
+        if isCompact { return 4.5 }
+        if isLarge { return 8 }
+        return 6
+    }
+
+    private var minEdge: CGFloat {
+        if isCompact { return 22 }
+        if isLarge { return 32 }
+        return 28
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        label
+            .foregroundStyle(
+                (isHovered && isEnabled ? KKTheme.textPrimary : KKTheme.textSecondary)
+                    .opacity(isEnabled ? 1.0 : 0.38)
+            )
+            .padding(padding)
+            .frame(minWidth: minEdge, minHeight: minEdge)
+            .background(
+                shape.fill(
+                    Color.primary.opacity(
+                        isEnabled ? (isPressed ? 0.14 : (isHovered ? 0.10 : 0.06)) : 0.035
+                    )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isEnabled
+                        ? (isHovered ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator)
+                        : KKTheme.hairlineSeparator.opacity(0.55),
+                    lineWidth: 0.75
+                )
+            )
+            .contentShape(shape)
+            .scaleEffect(isPressed && isEnabled ? 0.96 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+/// Crisp continuous rounded-rect icon button style for steppers (`-`/`+`), `?` help triggers, and icon-only toolbar actions.
+public struct KKIconGlassButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        KKIconButtonChrome(isPressed: configuration.isPressed, label: configuration.label)
+    }
+}
+
+private struct KKEqualWidthButtonChrome<Label: View>: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    let isHighlighted: Bool
+    let verticalPadding: CGFloat
+    let isPressed: Bool
+    let label: Label
+
+    private var cornerRadius: CGFloat {
+        verticalPadding <= 4 ? 8 : 10
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        label
+            .font(KKFont.metaMedium)
+            .foregroundStyle(
+                isHighlighted
+                    ? Color.white.opacity(isEnabled ? 1.0 : 0.72)
+                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
+            )
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, KKSpace.sm + 2)
+            .padding(.vertical, verticalPadding)
+            .background(
+                shape.fill(
+                    isHighlighted
+                        ? KKTheme.accent.opacity(
+                            isEnabled ? (isPressed ? 0.82 : (isHovered ? 0.93 : 1.0)) : 0.45
+                        )
+                        : Color.primary.opacity(
+                            isEnabled ? (isPressed ? 0.13 : (isHovered ? 0.095 : 0.06)) : 0.04
+                        )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isHighlighted
+                        ? Color.white.opacity(isEnabled ? 0.14 : 0.0)
+                        : (isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator),
+                    lineWidth: isHighlighted ? 0.5 : 0.75
+                )
+            )
+            .contentShape(shape)
+            .scaleEffect(isPressed && isEnabled ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+/// Equal-width continuous rounded-rect card/button style for preset selector rows and multi-line preset cards.
+public struct KKEqualWidthSecondaryButtonStyle: ButtonStyle {
     public let isHighlighted: Bool
     public let verticalPadding: CGFloat
 
@@ -1448,43 +1780,75 @@ public struct KKEqualWidthSecondaryButtonStyle: PrimitiveButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        if #available(macOS 26.0, *) {
-            let size: ControlSize = verticalPadding <= 4 ? .small : (verticalPadding >= 8 ? .large : .regular)
-            if isHighlighted {
-                Button(role: configuration.role, action: configuration.trigger) {
-                    configuration.label
-                        .font(KKFont.metaMedium)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(KKTheme.accent)
-                .controlSize(size)
-            } else {
-                Button(role: configuration.role, action: configuration.trigger) {
-                    configuration.label
-                        .font(KKFont.metaMedium)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .tint(nil)
-                .controlSize(size)
-            }
-        } else {
-            Button(role: configuration.role, action: configuration.trigger) {
-                configuration.label
-            }
-            .buttonStyle(KKLegacyEqualWidthButtonStyle(isHighlighted: isHighlighted, verticalPadding: verticalPadding))
-        }
+        KKEqualWidthButtonChrome(
+            isHighlighted: isHighlighted,
+            verticalPadding: verticalPadding,
+            isPressed: configuration.isPressed,
+            label: configuration.label
+        )
     }
 }
 
-/// Interactive Liquid Glass capsule button style using `.glassEffect(.regular.interactive(), in: .capsule)` for
-/// custom-sized pills or segmented selectors inside `KKGlassControlGroup`.
-public struct KKGlassCapsuleButtonStyle: ButtonStyle {
+private struct KKCompactPillButtonChrome<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var isHovered = false
+
+    let isSelected: Bool
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let isPressed: Bool
+    let label: Label
+
+    private var cornerRadius: CGFloat {
+        verticalPadding <= 3 ? 7 : 8
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        label
+            .font(KKFont.metaMedium)
+            .foregroundStyle(
+                isSelected
+                    ? Color.white.opacity(isEnabled ? 1.0 : 0.72)
+                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
+            )
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(
+                shape.fill(
+                    isSelected
+                        ? KKTheme.accent.opacity(
+                            isEnabled ? (isPressed ? 0.82 : (isHovered ? 0.93 : 1.0)) : 0.45
+                        )
+                        : Color.primary.opacity(
+                            isEnabled ? (isPressed ? 0.14 : (isHovered ? 0.10 : 0.065)) : 0.035
+                        )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isSelected
+                        ? Color.white.opacity(isEnabled ? 0.12 : 0.0)
+                        : (isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator),
+                    lineWidth: isSelected ? 0.5 : 0.75
+                )
+            )
+            .contentShape(shape)
+            .scaleEffect(isPressed && isEnabled ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+    }
+}
+
+/// Compact continuous rounded-rect toggle/action button style (kept under `KKGlassCapsuleButtonStyle` for compatibility,
+/// without aggressive Liquid Glass merging or capsule shape clashing).
+public struct KKGlassCapsuleButtonStyle: ButtonStyle {
     public let isSelected: Bool
     public let horizontalPadding: CGFloat
     public let verticalPadding: CGFloat
@@ -1496,160 +1860,13 @@ public struct KKGlassCapsuleButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        let base = configuration.label
-            .font(KKFont.metaMedium)
-            .foregroundStyle(
-                isSelected
-                    ? Color.white
-                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
-            )
-            .lineLimit(1)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
-            .contentShape(Capsule())
-
-        if #available(macOS 26.0, *), !reduceTransparency {
-            if isSelected {
-                base.glassEffect(.regular.tint(KKTheme.accent).interactive(), in: .capsule)
-            } else {
-                base.glassEffect(.regular.interactive(), in: .capsule)
-            }
-        } else {
-            base
-                .background(
-                    Capsule()
-                        .fill(
-                            isSelected
-                                ? KKTheme.accent.opacity(configuration.isPressed ? 0.82 : 1.0)
-                                : Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08)
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            isSelected ? KKTheme.accent.opacity(0.6) : KKTheme.glassPlatterBorder,
-                            lineWidth: 0.75
-                        )
-                )
-        }
-    }
-}
-
-// MARK: - macOS 14/15 Fallback Button Styles
-
-private struct KKLegacyPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(KKFont.bodyMedium)
-            .foregroundStyle(Color.white)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, KKSpace.md)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(KKTheme.accent.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.4))
-            )
-    }
-}
-
-private struct KKLegacySecondaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(KKFont.bodyMedium)
-            .foregroundStyle(KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, KKSpace.md)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
-            )
-    }
-}
-
-private struct KKLegacyDestructiveButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(KKFont.bodyMedium)
-            .foregroundStyle(KKTheme.statusDanger.opacity(isEnabled ? 1.0 : 0.45))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, KKSpace.md)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(KKTheme.statusDanger.opacity(configuration.isPressed ? 0.18 : 0.10))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(KKTheme.statusDanger.opacity(0.30), lineWidth: 0.75)
-            )
-    }
-}
-
-private struct KKLegacyIconButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(KKTheme.textSecondary.opacity(isEnabled ? 1.0 : 0.45))
-            .padding(6)
-            .background(
-                Circle()
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07))
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(KKTheme.hairlineSeparator, lineWidth: 0.75)
-            )
-    }
-}
-
-private struct KKLegacyEqualWidthButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    let isHighlighted: Bool
-    let verticalPadding: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(KKFont.metaMedium)
-            .foregroundStyle(
-                isHighlighted
-                    ? Color.white
-                    : KKTheme.textPrimary.opacity(isEnabled ? 1.0 : 0.45)
-            )
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, KKSpace.sm)
-            .padding(.vertical, verticalPadding)
-            .background(
-                Capsule()
-                    .fill(
-                        isHighlighted
-                            ? KKTheme.accent.opacity(configuration.isPressed ? 0.82 : 1.0)
-                            : Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07)
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isHighlighted ? KKTheme.accent.opacity(0.5) : KKTheme.hairlineSeparator,
-                        lineWidth: 0.75
-                    )
-            )
-            .contentShape(Capsule())
+        KKCompactPillButtonChrome(
+            isSelected: isSelected,
+            horizontalPadding: horizontalPadding,
+            verticalPadding: verticalPadding,
+            isPressed: configuration.isPressed,
+            label: configuration.label
+        )
     }
 }
 
@@ -1673,16 +1890,20 @@ public struct KKModuleDisabledBanner: View {
                     .font(.system(size: 14, weight: .semibold))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(KKTheme.statusWarning)
-                Text("模块已停用，后台任务与快捷键已暂停")
+                Text("当前模块已停用，后台运行与快捷键已暂停")
                     .font(KKFont.bodyMedium)
                     .foregroundStyle(KKTheme.textPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: KKSpace.sm)
                 Button("启用") {
-                    registry.setModuleEnabled(moduleId, enabled: true)
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        registry.setModuleEnabled(moduleId, enabled: true)
+                    }
                     HUDToast.shared.show("已启用 \(moduleName)", style: .success)
                 }
                 .buttonStyle(KKPrimaryButtonStyle())
+                .controlSize(.small)
             }
             .padding(.horizontal, KKSpace.md)
             .padding(.vertical, KKSpace.sm)

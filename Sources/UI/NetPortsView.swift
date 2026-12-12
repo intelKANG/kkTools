@@ -82,6 +82,7 @@ public struct NetPortsView: View {
                                 KKStateBadge(module.primaryInterfaceName, tone: .neutral)
                             }
                         }
+                        .frame(minHeight: 20)
                         HStack(spacing: KKSpace.lg) {
                             HStack(spacing: KKSpace.xs) {
                                 Image(systemName: "arrow.down")
@@ -104,9 +105,13 @@ public struct NetPortsView: View {
 
                 KKPlatter {
                     VStack(alignment: .leading, spacing: KKSpace.xs) {
-                        Text("今日累计流量")
-                            .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textSecondary)
+                        HStack(spacing: KKSpace.xs) {
+                            Text("今日累计流量")
+                                .font(KKFont.meta)
+                                .foregroundStyle(KKTheme.textSecondary)
+                            Spacer()
+                        }
+                        .frame(minHeight: 20)
                         HStack(spacing: KKSpace.lg) {
                             HStack(spacing: KKSpace.xs) {
                                 Text("下载")
@@ -131,14 +136,14 @@ public struct NetPortsView: View {
             KKGroupedSection(padding: 0) {
                 VStack(alignment: .leading, spacing: KKSpace.sm) {
                     HStack(spacing: KKSpace.md) {
-                        Text("TCP 监听端口")
+                        Text("本机监听端口")
                             .font(KKFont.section)
                         Text(verbatim: "\(filteredPorts.count) 项")
                             .font(KKFont.metaNumeric)
                             .foregroundStyle(KKTheme.textSecondary)
                         Spacer()
 
-                        KKSearchField(text: $searchText, placeholder: "按端口、路径或进程名筛选")
+                        KKSearchField(text: $searchText, placeholder: "搜索端口、进程名或路径")
                             .frame(width: 224)
                     }
 
@@ -197,7 +202,7 @@ public struct NetPortsView: View {
         .onAppear {
             module.refreshListeningPorts()
         }
-        .alert("结束监听进程", isPresented: Binding(
+        .alert("结束进程", isPresented: Binding(
             get: { confirmingKill != nil },
             set: { if !$0 { confirmingKill = nil } }
         )) {
@@ -269,16 +274,16 @@ public struct NetPortsView: View {
             }
             .foregroundStyle(isSelected ? Color.white : KKTheme.textSecondary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .background(
-                Capsule()
+                RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
                     .fill(isSelected ? KKTheme.accent : Color.primary.opacity(0.06))
             )
             .overlay(
-                Capsule()
+                RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
                     .strokeBorder(isSelected ? KKTheme.accent.opacity(0.5) : KKTheme.hairlineSeparator, lineWidth: 0.75)
             )
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -403,25 +408,13 @@ public struct NetPortsView: View {
                         .accessibilityLabel("在浏览器打开")
                     }
 
-                    Button {
-                        copyToPasteboard(":\(info.port)", toast: "已复制端口 :\(info.port)")
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .frame(width: 22, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(KKTheme.textSecondary)
-                    .help("复制 :\(info.port)")
-                    .accessibilityLabel("复制端口")
-
                     if isOwn {
                         Text("当前应用")
                             .font(KKFont.meta)
                             .foregroundStyle(KKTheme.textTertiary)
                             .frame(minWidth: 68, alignment: .trailing)
                     } else {
-                        Button(killingPID == info.pid ? "终止中…" : "结束进程") {
+                        Button(killingPID == info.pid ? "正在结束…" : "结束进程") {
                             confirmingKill = info
                         }
                         .buttonStyle(KKDestructiveButtonStyle())
@@ -447,7 +440,7 @@ public struct NetPortsView: View {
         VStack(alignment: .leading, spacing: 6) {
             if !info.executablePath.isEmpty {
                 HStack(alignment: .center, spacing: KKSpace.sm) {
-                    Text("二进制路径")
+                    Text("程序路径")
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
                         .frame(width: 64, alignment: .leading)
@@ -462,7 +455,7 @@ public struct NetPortsView: View {
                     Spacer(minLength: KKSpace.xs)
 
                     Button("复制路径") {
-                        copyToPasteboard(info.executablePath, toast: "已复制可执行文件路径")
+                        copyToPasteboard(info.executablePath, toast: "已复制程序路径")
                     }
                     .buttonStyle(.plain)
                     .font(KKFont.metaMedium)
@@ -579,7 +572,7 @@ public struct NetPortsView: View {
                 let signal = try await module.killProcess(pid: target.pid)
                 killingPID = nil
                 HUDToast.shared.show(
-                    "已终止 \(target.processName) (PID \(target.pid), :\(target.port), \(signal))",
+                    "已结束 \(target.processName) (PID \(target.pid), :\(target.port), \(signal))",
                     style: .success
                 )
                 module.refreshListeningPorts()

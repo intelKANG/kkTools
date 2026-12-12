@@ -16,47 +16,36 @@ public struct StandLockView: View {
     }
 
     public var body: some View {
-        KKFloatingPageShell("久坐提醒") {
-            statusBadge
-
-            KKHelpPopoverButton(
-                title: "久坐提醒",
-                tips: [
-                    "定时弹出全屏或轻量休息提示，帮助规律起身活动。",
-                    "离座或锁屏时间达到单次休息时长时，会自动计为完成并重置下一轮倒计时。",
-                    "开启通话或日历会议推迟后，会议进行期间不会打断当前操作。"
-                ],
-                helpText: "查看使用说明",
-                width: 300
-            )
+        KKFloatingPageShell(scrollable: true) {
+            modeSwitcherBar
         } content: {
             KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
-            countdownHeroCard
-            statsKPIStrip
-            presetsAndScheduleCard
-            smartDeferralCard
-            exercisePreviewCard
+
+            if module.isPomodoroMode {
+                pomodoroHeroCard
+                pomodoroStatsKPIStrip
+                pomodoroRhythmCard
+                pomodoroPreferencesCard
+            } else {
+                countdownHeroCard
+                statsKPIStrip
+                presetsAndScheduleCard
+                smartDeferralCard
+                exercisePreviewCard
+            }
         }
     }
 
-    // MARK: - Live Status Badge
+    // MARK: - Toolbar Mode Switcher
 
-    private var statusBadge: some View {
-        Group {
-            if !module.isRunning {
-                KKStateBadge("已停用", tone: .neutral, showDot: false)
-            } else if module.isBreakActive {
-                KKStateBadge("休息中", tone: .accent, showDot: true)
-            } else if module.isPaused {
-                KKStateBadge("已暂停", tone: .warning, showDot: true)
-            } else if module.isDeferredByCall {
-                KKStateBadge("通话推迟", tone: .warning, showDot: true)
-            } else if module.isOutsideScheduleWindow {
-                KKStateBadge("非工作时段", tone: .neutral, showDot: false)
-            } else {
-                KKStateBadge("计时中", tone: .success, showDot: true)
-            }
-        }
+    private var modeSwitcherBar: some View {
+        KKSegmentedControl(
+            items: StandLockWorkMode.allCases,
+            selection: module.config.workMode,
+            onSelect: { module.switchWorkMode(to: $0) },
+            title: { $0.title },
+            icon: { $0.symbolName }
+        )
     }
 
     // MARK: - 1. Live Countdown Hero
@@ -70,9 +59,15 @@ public struct StandLockView: View {
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 HStack(alignment: .center, spacing: KKSpace.lg) {
                     VStack(alignment: .leading, spacing: KKSpace.xs) {
-                        Text(heroHeadline)
-                            .font(KKFont.metaMedium)
-                            .foregroundStyle(KKTheme.textSecondary)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(heroStatusDotColor)
+                                .frame(width: 6, height: 6)
+                            Text(heroHeadline)
+                                .font(KKFont.metaMedium)
+                                .foregroundStyle(heroHeadlineColor)
+                                .lineLimit(1)
+                        }
 
                         HStack(alignment: .firstTextBaseline, spacing: KKSpace.sm) {
                             Text(KKFormat.countdown(remainingSecs))
@@ -89,36 +84,31 @@ public struct StandLockView: View {
 
                     Spacer(minLength: KKSpace.sm)
 
-                    KKGlassControlGroup(spacing: KKSpace.sm) {
-                        HStack(spacing: KKSpace.sm) {
-                            Button(module.isBreakActive ? "结束休息" : "立即休息") {
-                                if module.isBreakActive {
-                                    module.endBreakEarly(skipped: true)
-                                } else {
-                                    module.startBreakNow()
-                                }
+                    HStack(spacing: KKSpace.sm) {
+                        Button(module.isBreakActive ? "结束休息" : "立即休息") {
+                            if module.isBreakActive {
+                                module.endBreakEarly(skipped: true)
+                            } else {
+                                module.startBreakNow()
                             }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .disabled(!module.isRunning)
-
-                            Button("推迟 5 分钟") {
-                                module.snooze(minutes: 5)
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .disabled(!module.isRunning)
-
-                            Button(module.isPaused ? "恢复" : "暂停") {
-                                module.togglePause()
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .disabled(!module.isRunning || module.isBreakActive)
-
-                            Button("重置") {
-                                module.resetTimer()
-                            }
-                            .buttonStyle(KKSecondaryButtonStyle())
-                            .disabled(!module.isRunning)
                         }
+                        .buttonStyle(KKPrimaryButtonStyle())
+                        .disabled(!module.isRunning)
+
+                        Button {
+                            module.togglePause()
+                        } label: {
+                            Text(module.isPaused ? "恢复" : "暂停")
+                                .frame(minWidth: 32)
+                        }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .disabled(!module.isRunning || module.isBreakActive)
+
+                        Button("重置") {
+                            module.resetTimer()
+                        }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .disabled(!module.isRunning)
                     }
                 }
 
@@ -133,19 +123,6 @@ public struct StandLockView: View {
                     }
                 }
                 .frame(height: 5)
-
-                if let bannerNote = activeHeroBannerNote {
-                    HStack(spacing: KKSpace.xs) {
-                        Image(systemName: bannerNote.icon)
-                            .font(.system(size: 12, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(bannerNote.color)
-                        Text(bannerNote.text)
-                            .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textSecondary)
-                            .lineLimit(2)
-                    }
-                }
             }
         }
     }
@@ -161,12 +138,35 @@ public struct StandLockView: View {
             return "计时已暂停 · 距下次休息"
         }
         if module.isDeferredByCall {
-            return "通话或会议中 · 已自动顺延"
+            return module.deferralReason ?? "通话或会议中 · 已自动推迟"
         }
         if module.isOutsideScheduleWindow {
             return "当前不在工作时段（\(module.config.scheduleWindowLabel)）"
         }
         return "距离下次休息"
+    }
+
+    private var heroHeadlineColor: Color {
+        if module.isPaused || module.isDeferredByCall {
+            return KKTheme.statusWarning
+        }
+        if module.isBreakActive {
+            return KKTheme.accent
+        }
+        return KKTheme.textSecondary
+    }
+
+    private var heroStatusDotColor: Color {
+        if !module.isRunning || module.isOutsideScheduleWindow {
+            return KKTheme.statusOffline
+        }
+        if module.isBreakActive {
+            return KKTheme.accent
+        }
+        if module.isPaused || module.isDeferredByCall {
+            return KKTheme.statusWarning
+        }
+        return KKTheme.statusOnline
     }
 
     private var heroIntervalSubtitle: String {
@@ -181,19 +181,6 @@ public struct StandLockView: View {
             return KKTheme.statusOffline
         }
         return KKTheme.accent
-    }
-
-    private var activeHeroBannerNote: (icon: String, text: String, color: Color)? {
-        if module.isDeferredByCall, let reason = module.deferralReason {
-            return ("video.fill", reason, KKTheme.statusWarning)
-        }
-        if module.isOutsideScheduleWindow {
-            return ("moon.zzz", "非工作时段，已自动静默", KKTheme.textTertiary)
-        }
-        if let note = module.lastStatusNote, !note.isEmpty {
-            return ("checkmark.circle", note, KKTheme.statusOnline)
-        }
-        return nil
     }
 
     // MARK: - 2. Today's Stats Strip (Unified Single-Surface Platter)
@@ -227,7 +214,7 @@ public struct StandLockView: View {
                     value: "\(module.stats.currentStreakDays) 天",
                     detail: module.stats.currentStreakDays > 0
                         ? "已达标"
-                        : "今日尚未完成"
+                        : "今日未完成"
                 )
 
                 verticalHairline
@@ -273,33 +260,25 @@ public struct StandLockView: View {
         let activePreset = module.config.matchingPreset
 
         return KKGroupedSection("节奏与强度") {
-            if let preset = activePreset {
-                KKStateBadge(preset.title, tone: .accent)
-            } else {
-                KKStateBadge("自定义", tone: .neutral)
-            }
-        } content: {
             VStack(alignment: .leading, spacing: KKSpace.md) {
-                KKGlassControlGroup(spacing: KKSpace.sm) {
-                    HStack(spacing: KKSpace.sm) {
-                        ForEach(StandLockPreset.allCases) { preset in
-                            let isActive = activePreset == preset
-                            Button {
-                                module.applyPreset(preset)
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text(preset.shortTitle)
-                                        .font(KKFont.bodyMedium)
-                                        .lineLimit(1)
-                                    Text(preset.detail)
-                                        .font(KKFont.metaNumeric)
-                                        .foregroundStyle(isActive ? Color.white.opacity(0.85) : KKTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                .padding(.vertical, 2)
+                HStack(spacing: KKSpace.sm) {
+                    ForEach(StandLockPreset.allCases) { preset in
+                        let isActive = activePreset == preset
+                        Button {
+                            module.applyPreset(preset)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(preset.shortTitle)
+                                    .font(KKFont.bodyMedium)
+                                    .lineLimit(1)
+                                Text(preset.detail)
+                                    .font(KKFont.metaNumeric)
+                                    .foregroundStyle(isActive ? Color.white.opacity(0.85) : KKTheme.textSecondary)
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: isActive, verticalPadding: 8))
+                            .padding(.vertical, 2)
                         }
+                        .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: isActive, verticalPadding: 8))
                     }
                 }
 
@@ -343,20 +322,18 @@ public struct StandLockView: View {
                 // Enforcement mode picker
                 VStack(alignment: .leading, spacing: KKSpace.sm) {
                     HStack(alignment: .center, spacing: KKSpace.md) {
-                        Text("约束强度")
+                        Text("提醒强度")
                             .font(KKFont.bodyMedium)
                             .foregroundStyle(KKTheme.textPrimary)
 
                         Spacer(minLength: KKSpace.sm)
 
-                        Picker("", selection: $module.config.enforcementMode) {
-                            ForEach(StandLockEnforcementMode.allCases) { mode in
-                                Text(mode.shortTitle).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 220)
+                        KKSegmentedControl(
+                            items: StandLockEnforcementMode.allCases,
+                            selection: $module.config.enforcementMode,
+                            title: { $0.shortTitle }
+                        )
+                        .controlSize(.small)
                     }
 
                     Text(module.config.enforcementMode.summary)
@@ -380,13 +357,9 @@ public struct StandLockView: View {
                                 .buttonStyle(KKSecondaryButtonStyle())
                             }
                             if trimmedLen < StandLockConfig.minimumConfirmationPhraseLength {
-                                Text("至少输入 \(StandLockConfig.minimumConfirmationPhraseLength) 个字（当前 \(trimmedLen) 字），过短将在锁屏时自动回退为默认长句")
+                                Text("至少输入 \(StandLockConfig.minimumConfirmationPhraseLength) 个字（当前 \(trimmedLen) 字），过短将自动回退默认长句")
                                     .font(KKFont.meta)
                                     .foregroundStyle(KKTheme.statusWarning)
-                            } else {
-                                Text("跳过时禁止粘贴，或需持续长按跳过按钮 \(Int(StandLockConfig.holdToSkipDurationSeconds)) 秒")
-                                    .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.textTertiary)
                             }
                         }
                         .padding(.top, 2)
@@ -414,28 +387,26 @@ public struct StandLockView: View {
                 .font(KKFont.bodyMediumNumeric)
                 .foregroundStyle(KKTheme.textPrimary)
                 .frame(minWidth: 68, alignment: .trailing)
-            KKGlassControlGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    Button(action: onDecrement) {
-                        Image(systemName: "minus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 14, height: 14)
-                    }
-                    .buttonStyle(KKIconGlassButtonStyle())
-                    .help("减少\(title)")
-                    .accessibilityLabel("减少\(title)")
-                    .disabled(!canDecrement)
-
-                    Button(action: onIncrement) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 14, height: 14)
-                    }
-                    .buttonStyle(KKIconGlassButtonStyle())
-                    .help("增加\(title)")
-                    .accessibilityLabel("增加\(title)")
-                    .disabled(!canIncrement)
+            HStack(spacing: 6) {
+                Button(action: onDecrement) {
+                    Image(systemName: "minus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 14, height: 14)
                 }
+                .buttonStyle(KKIconGlassButtonStyle())
+                .help("减少\(title)")
+                .accessibilityLabel("减少\(title)")
+                .disabled(!canDecrement)
+
+                Button(action: onIncrement) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(KKIconGlassButtonStyle())
+                .help("增加\(title)")
+                .accessibilityLabel("增加\(title)")
+                .disabled(!canIncrement)
             }
         }
         .frame(maxWidth: .infinity)
@@ -460,7 +431,7 @@ public struct StandLockView: View {
                 // 0. Live Menu Bar Countdown Toggle
                 toggleRow(
                     title: "在菜单栏显示倒计时",
-                    detail: "在顶部菜单栏实时显示距下次休息的剩余时间或休息倒计时",
+                    detail: nil,
                     isOn: showInMenuBarBinding
                 )
                 .padding(.vertical, 8)
@@ -470,8 +441,8 @@ public struct StandLockView: View {
                 // 1. Call / Mic / Camera deferral
                 VStack(alignment: .leading, spacing: KKSpace.sm) {
                     toggleRow(
-                        title: "通话或开启麦时推迟",
-                        detail: "麦克风或摄像头启用时自动顺延",
+                        title: "通话或使用麦克风时推迟",
+                        detail: nil,
                         isOn: $module.config.deferDuringCalls
                     )
 
@@ -498,23 +469,18 @@ public struct StandLockView: View {
 
                 // 2. Calendar deferral (opt-in with direct System Settings action outlet on denial)
                 HStack(alignment: .center, spacing: KKSpace.md) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: KKSpace.xs) {
-                            Text("日历会议时推迟")
-                                .font(KKFont.bodyMedium)
-                                .foregroundStyle(KKTheme.textPrimary)
-                            if module.config.deferDuringCalendarEvents {
-                                KKStateBadge(
-                                    module.isCalendarAuthorized ? "已授权" : "需日历权限",
-                                    tone: module.isCalendarAuthorized ? .success : .warning
-                                )
-                            } else if calendarPermissionDenied && !module.isCalendarAuthorized {
-                                KKStateBadge("未授权日历", tone: .warning)
-                            }
+                    HStack(spacing: KKSpace.xs) {
+                        Text("日历会议时推迟")
+                            .font(KKFont.bodyMedium)
+                            .foregroundStyle(KKTheme.textPrimary)
+                        if module.config.deferDuringCalendarEvents {
+                            KKStateBadge(
+                                module.isCalendarAuthorized ? "已授权" : "需日历权限",
+                                tone: module.isCalendarAuthorized ? .success : .warning
+                            )
+                        } else if calendarPermissionDenied && !module.isCalendarAuthorized {
+                            KKStateBadge("未授权日历", tone: .warning)
                         }
-                        Text("系统日历有忙碌日程时自动顺延")
-                            .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textSecondary)
                     }
                     Spacer(minLength: KKSpace.sm)
 
@@ -592,7 +558,7 @@ public struct StandLockView: View {
                 // 4. Idle / Away auto-credit
                 toggleRow(
                     title: "离座自动重置",
-                    detail: "锁屏达休息时长，或连续无操作满 3 分钟后自动重置",
+                    detail: "锁屏或离开超过 3 分钟自动重置",
                     isOn: $module.config.idleAutoCreditEnabled
                 )
                 .padding(.vertical, 8)
@@ -637,7 +603,7 @@ public struct StandLockView: View {
 
                 // 6. Chime sound
                 toggleRow(
-                    title: "休息起止提示音",
+                    title: "休息开始与结束提示音",
                     detail: nil,
                     isOn: $module.config.playChimeSound
                 )
@@ -743,6 +709,395 @@ public struct StandLockView: View {
     private func openCalendarSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Pomodoro Mode Sections
+
+    private var pomodoroHeroCard: some View {
+        let totalSecs = max(1, module.config.pomodoroDurationSeconds(for: module.pomodoroPhase))
+        let remainingSecs = max(0, module.pomodoroRemainingSeconds)
+        let progress = min(1.0, max(0.0, 1.0 - Double(remainingSecs) / Double(totalSecs)))
+        let totalRounds = module.config.pomodoroRoundsBeforeLongBreak
+        let completedRounds = min(totalRounds, module.pomodoroCompletedRoundsInCycle)
+
+        return KKPlatter(padding: KKSpace.md) {
+            VStack(alignment: .leading, spacing: KKSpace.md) {
+                // Phase badge & round progress dots
+                HStack(alignment: .center, spacing: KKSpace.sm) {
+                    pomodoroPhaseBadge
+
+                    Spacer(minLength: KKSpace.sm)
+
+                    HStack(spacing: 6) {
+                        Text("本轮")
+                            .font(KKFont.meta)
+                            .foregroundStyle(KKTheme.textTertiary)
+
+                        ForEach(0..<totalRounds, id: \.self) { index in
+                            let isCompleted = index < completedRounds
+                            let isCurrentActive = index == completedRounds
+                                && module.pomodoroPhase == .focus
+                                && module.pomodoroRunState == .running
+
+                            Circle()
+                                .fill(
+                                    isCompleted
+                                        ? pomodoroPhaseAccentColor
+                                        : (isCurrentActive ? pomodoroPhaseAccentColor.opacity(0.35) : KKTheme.hairlineSeparator)
+                                )
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            isCurrentActive ? pomodoroPhaseAccentColor : Color.clear,
+                                            lineWidth: 1.5
+                                        )
+                                )
+                                .frame(width: 8, height: 8)
+                        }
+
+                        Text("\(completedRounds)/\(totalRounds)")
+                            .font(KKFont.metaNumeric)
+                            .foregroundStyle(KKTheme.textSecondary)
+                    }
+                }
+
+                // Optional single-line current focus task input
+                HStack(spacing: KKSpace.sm) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(KKTheme.textTertiary)
+
+                    TextField("当前专注任务（可选）", text: $module.config.pomodoroTaskLabel)
+                        .textFieldStyle(.roundedBorder)
+                        .font(KKFont.body)
+
+                    if !module.config.pomodoroTaskLabel.isEmpty {
+                        Button {
+                            module.config.pomodoroTaskLabel = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(KKTheme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空任务名")
+                        .accessibilityLabel("清空当前专注任务")
+                    }
+                }
+
+                // Large monospaced countdown + dedicated Pomodoro action controls
+                HStack(alignment: .center, spacing: KKSpace.lg) {
+                    VStack(alignment: .leading, spacing: KKSpace.xs) {
+                        Text(KKFormat.countdown(remainingSecs))
+                            .font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(pomodoroCountdownTextColor)
+                            .lineLimit(1)
+
+                        Text(
+                            "专注 \(module.config.pomodoroFocusMinutes) 分钟 · 短休 \(module.config.pomodoroShortBreakMinutes) 分钟 · 长休 \(module.config.pomodoroLongBreakMinutes) 分钟"
+                        )
+                        .font(KKFont.metaNumeric)
+                        .foregroundStyle(KKTheme.textTertiary)
+                        .lineLimit(1)
+                    }
+
+                    Spacer(minLength: KKSpace.sm)
+
+                    HStack(spacing: KKSpace.sm) {
+                        Button(pomodoroPrimaryActionTitle) {
+                            module.togglePomodoroPlayPause()
+                        }
+                        .buttonStyle(KKPrimaryButtonStyle())
+                        .disabled(!module.isRunning)
+
+                        Button("跳过当前") {
+                            module.skipPomodoroPhase()
+                        }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .disabled(!module.isRunning)
+
+                        Button("重置本轮") {
+                            module.resetPomodoroCycle()
+                        }
+                        .buttonStyle(KKSecondaryButtonStyle())
+                        .disabled(!module.isRunning)
+                    }
+                }
+
+                // Phase color-coded progress bar
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(KKTheme.hairlineSeparator)
+                        Capsule()
+                            .fill(pomodoroProgressBarColor)
+                            .frame(width: max(4, geo.size.width * progress))
+                    }
+                }
+                .frame(height: 5)
+            }
+        }
+    }
+
+    private var pomodoroPhaseBadge: some View {
+        Group {
+            switch module.pomodoroPhase {
+            case .focus:
+                switch module.pomodoroRunState {
+                case .idle:
+                    KKStateBadge("待开始", tone: .neutral, showDot: false)
+                case .running:
+                    KKStateBadge("专注中", tone: .accent, showDot: true)
+                case .paused:
+                    KKStateBadge("专注已暂停", tone: .warning, showDot: true)
+                case .awaitingNextPhase:
+                    KKStateBadge("待开始专注", tone: .warning, showDot: true)
+                }
+            case .shortBreak:
+                switch module.pomodoroRunState {
+                case .running:
+                    KKStateBadge("短休息", tone: .success, showDot: true)
+                case .paused:
+                    KKStateBadge("短休息已暂停", tone: .warning, showDot: true)
+                case .idle, .awaitingNextPhase:
+                    KKStateBadge("待开始短休", tone: .success, showDot: false)
+                }
+            case .longBreak:
+                switch module.pomodoroRunState {
+                case .running:
+                    KKStateBadge("长休息", tone: .success, showDot: true)
+                case .paused:
+                    KKStateBadge("长休息已暂停", tone: .warning, showDot: true)
+                case .idle, .awaitingNextPhase:
+                    KKStateBadge("待开始长休", tone: .success, showDot: false)
+                }
+            }
+        }
+    }
+
+    private var pomodoroPrimaryActionTitle: String {
+        switch module.pomodoroRunState {
+        case .running:
+            return "暂停"
+        case .paused:
+            return "继续"
+        case .idle, .awaitingNextPhase:
+            switch module.pomodoroPhase {
+            case .focus:
+                return "开始专注"
+            case .shortBreak:
+                return "开始短休息"
+            case .longBreak:
+                return "开始长休息"
+            }
+        }
+    }
+
+    private var pomodoroPhaseAccentColor: Color {
+        switch module.pomodoroPhase {
+        case .focus:
+            return KKTheme.accent
+        case .shortBreak:
+            return KKTheme.statusOnline
+        case .longBreak:
+            return Color(nsColor: .systemIndigo)
+        }
+    }
+
+    private var pomodoroCountdownTextColor: Color {
+        if !module.isRunning {
+            return KKTheme.textSecondary
+        }
+        switch module.pomodoroRunState {
+        case .running:
+            return module.pomodoroPhase == .focus ? KKTheme.textPrimary : pomodoroPhaseAccentColor
+        case .paused:
+            return KKTheme.statusWarning
+        case .idle, .awaitingNextPhase:
+            return KKTheme.textPrimary
+        }
+    }
+
+    private var pomodoroProgressBarColor: Color {
+        if !module.isRunning || module.pomodoroRunState == .idle {
+            return KKTheme.statusOffline
+        }
+        if module.pomodoroRunState == .paused {
+            return KKTheme.statusWarning
+        }
+        return pomodoroPhaseAccentColor
+    }
+
+    // MARK: - Pomodoro Stats KPI Strip
+
+    private var pomodoroStatsKPIStrip: some View {
+        KKPlatter(padding: KKSpace.md) {
+            HStack(spacing: KKSpace.md) {
+                kpiColumn(
+                    title: "今日番茄",
+                    value: "\(module.stats.todayPomodoros) 个",
+                    detail: "每段 \(module.config.pomodoroFocusMinutes) 分钟"
+                )
+
+                verticalHairline
+
+                kpiColumn(
+                    title: "今日专注",
+                    value: KKFormat.durationZH(module.stats.todayFocusSeconds),
+                    detail: "满 \(module.config.pomodoroRoundsBeforeLongBreak) 轮长休"
+                )
+
+                verticalHairline
+
+                kpiColumn(
+                    title: "累计番茄",
+                    value: "\(module.stats.totalPomodoros) 个",
+                    detail: "累计完成"
+                )
+            }
+        }
+    }
+
+    // MARK: - Pomodoro Rhythm Card
+
+    private var pomodoroRhythmCard: some View {
+        let activePreset = module.config.matchingPomodoroPreset
+
+        return KKGroupedSection("专注节奏") {
+            VStack(alignment: .leading, spacing: KKSpace.md) {
+                HStack(spacing: KKSpace.sm) {
+                    ForEach(PomodoroPreset.allCases) { preset in
+                        let isActive = activePreset == preset
+                        Button {
+                            module.applyPomodoroPreset(preset)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(preset.title)
+                                    .font(KKFont.bodyMedium)
+                                    .lineLimit(1)
+                                Text(preset.detail)
+                                    .font(KKFont.metaNumeric)
+                                    .foregroundStyle(isActive ? Color.white.opacity(0.85) : KKTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: isActive, verticalPadding: 8))
+                    }
+                }
+
+                KKHairlineDivider()
+
+                VStack(alignment: .leading, spacing: KKSpace.md) {
+                    HStack(spacing: KKSpace.xl) {
+                        intervalStepperRow(
+                            title: "专注时长",
+                            valueText: "\(module.config.pomodoroFocusMinutes) 分钟",
+                            canDecrement: module.config.pomodoroFocusMinutes > 5,
+                            canIncrement: module.config.pomodoroFocusMinutes < 120,
+                            onDecrement: {
+                                module.config.pomodoroFocusMinutes = max(5, module.config.pomodoroFocusMinutes - 5)
+                            },
+                            onIncrement: {
+                                module.config.pomodoroFocusMinutes = min(120, module.config.pomodoroFocusMinutes + 5)
+                            }
+                        )
+
+                        intervalStepperRow(
+                            title: "短休息",
+                            valueText: "\(module.config.pomodoroShortBreakMinutes) 分钟",
+                            canDecrement: module.config.pomodoroShortBreakMinutes > 1,
+                            canIncrement: module.config.pomodoroShortBreakMinutes < 30,
+                            onDecrement: {
+                                module.config.pomodoroShortBreakMinutes = max(1, module.config.pomodoroShortBreakMinutes - 1)
+                            },
+                            onIncrement: {
+                                module.config.pomodoroShortBreakMinutes = min(30, module.config.pomodoroShortBreakMinutes + 1)
+                            }
+                        )
+                    }
+
+                    HStack(spacing: KKSpace.xl) {
+                        intervalStepperRow(
+                            title: "长休息",
+                            valueText: "\(module.config.pomodoroLongBreakMinutes) 分钟",
+                            canDecrement: module.config.pomodoroLongBreakMinutes > 5,
+                            canIncrement: module.config.pomodoroLongBreakMinutes < 60,
+                            onDecrement: {
+                                module.config.pomodoroLongBreakMinutes = max(5, module.config.pomodoroLongBreakMinutes - 5)
+                            },
+                            onIncrement: {
+                                module.config.pomodoroLongBreakMinutes = min(60, module.config.pomodoroLongBreakMinutes + 5)
+                            }
+                        )
+
+                        intervalStepperRow(
+                            title: "长休息周期",
+                            valueText: "\(module.config.pomodoroRoundsBeforeLongBreak) 轮",
+                            canDecrement: module.config.pomodoroRoundsBeforeLongBreak > 2,
+                            canIncrement: module.config.pomodoroRoundsBeforeLongBreak < 8,
+                            onDecrement: {
+                                module.config.pomodoroRoundsBeforeLongBreak = max(2, module.config.pomodoroRoundsBeforeLongBreak - 1)
+                            },
+                            onIncrement: {
+                                module.config.pomodoroRoundsBeforeLongBreak = min(8, module.config.pomodoroRoundsBeforeLongBreak + 1)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Pomodoro Preferences Card
+
+    private var pomodoroPreferencesCard: some View {
+        KKGroupedSection("偏好设置") {
+            VStack(alignment: .leading, spacing: 0) {
+                toggleRow(
+                    title: "在菜单栏显示倒计时",
+                    detail: nil,
+                    isOn: showInMenuBarBinding
+                )
+                .padding(.vertical, 8)
+
+                KKHairlineDivider()
+
+                toggleRow(
+                    title: "专注后自动开始休息",
+                    detail: nil,
+                    isOn: $module.config.pomodoroAutoStartBreaks
+                )
+                .padding(.vertical, 8)
+
+                KKHairlineDivider()
+
+                toggleRow(
+                    title: "休息后自动开始下一轮",
+                    detail: nil,
+                    isOn: $module.config.pomodoroAutoStartNextFocus
+                )
+                .padding(.vertical, 8)
+
+                KKHairlineDivider()
+
+                toggleRow(
+                    title: "休息时全屏护眼遮罩",
+                    detail: nil,
+                    isOn: $module.config.pomodoroUseBreakOverlay
+                )
+                .padding(.vertical, 8)
+
+                KKHairlineDivider()
+
+                toggleRow(
+                    title: "阶段切换提示音",
+                    detail: nil,
+                    isOn: $module.config.playChimeSound
+                )
+                .padding(.vertical, 8)
+            }
         }
     }
 }

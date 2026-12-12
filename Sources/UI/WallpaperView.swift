@@ -30,14 +30,6 @@ public struct WallpaperView: View {
 
     public var body: some View {
         KKFloatingPageShell("精选壁纸", scrollable: false) {
-            if module.config.autoRotateEnabled {
-                KKStateBadge(
-                    "自动换图 · \(module.config.rotateInterval.displayTitle)",
-                    tone: .accent,
-                    showDot: true
-                )
-            }
-
             Button {
                 providerDraft = module.effectiveOnlineProvider
                 unsplashKeyDraft = module.config.unsplashAccessKey ?? ""
@@ -51,7 +43,7 @@ public struct WallpaperView: View {
                 }
             }
             .buttonStyle(KKSecondaryButtonStyle())
-            .help("切换图源或配置 Unsplash / Pexels 官方 API Key")
+            .help("切换图源或配置 API Key")
             .popover(isPresented: $showingSourcePopover, arrowEdge: .bottom) {
                 sourceConfigPopoverContent
             }
@@ -60,10 +52,16 @@ public struct WallpaperView: View {
                 showingAutoRotatePopover.toggle()
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "clock.arrow.2.circlepath")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("自动换图")
-                        .lineLimit(1)
+                    if module.config.autoRotateEnabled {
+                        KKStatusDot(.online, size: 6)
+                        Text("自动换图 · \(module.config.rotateInterval.displayTitle)")
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "clock.arrow.2.circlepath")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("自动换图")
+                            .lineLimit(1)
+                    }
                 }
             }
             .buttonStyle(KKSecondaryButtonStyle())
@@ -131,17 +129,9 @@ public struct WallpaperView: View {
 
     private var sourceConfigPopoverContent: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            HStack {
-                Text("图库来源")
-                    .font(KKFont.section)
-                    .foregroundStyle(KKTheme.textPrimary)
-                Spacer()
-                KKStateBadge(
-                    module.activeProviderLabel,
-                    tone: module.effectiveOnlineProvider == .picsum ? .neutral : .success,
-                    showDot: module.effectiveOnlineProvider != .picsum
-                )
-            }
+            Text("图库来源")
+                .font(KKFont.section)
+                .foregroundStyle(KKTheme.textPrimary)
 
             Picker("图库来源", selection: $providerDraft) {
                 ForEach(WallpaperOnlineProvider.allCases) { provider in
@@ -155,7 +145,7 @@ public struct WallpaperView: View {
 
             switch providerDraft {
             case .picsum:
-                Text("免 Key 开箱即用，精选 Unsplash 摄影作品并支持 Bing 每日 4K 自动兜底。")
+                Text("免 Key 直接使用，支持 Bing 每日 4K 壁纸。")
                     .font(KKFont.meta)
                     .foregroundStyle(KKTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -183,7 +173,7 @@ public struct WallpaperView: View {
                         .font(KKFont.body)
                         .onSubmit { saveSourceConfig() }
 
-                    Text("单次拉取 30 张 5K 原图，仅列表请求计入 50 次/小时（约 1500 张/小时），看图与下载不扣额度。")
+                    Text("每次加载 30 张 5K 原图，浏览和下载不消耗额度。")
                         .font(KKFont.meta)
                         .foregroundStyle(KKTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -212,7 +202,7 @@ public struct WallpaperView: View {
                         .font(KKFont.body)
                         .onSubmit { saveSourceConfig() }
 
-                    Text("适用于已有 Pexels Key 的用户（200 次/小时）；官方暂停新 Key 发放时建议改用 Unsplash 或免 Key Picsum。")
+                    Text("需要填写自己的 Pexels API Key（限额 200 次/小时）。")
                         .font(KKFont.meta)
                         .foregroundStyle(KKTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -297,10 +287,10 @@ public struct WallpaperView: View {
             }
 
             VStack(alignment: .leading, spacing: KKSpace.xs) {
-                Text("默认图源")
+                Text("自动换图来源")
                     .font(KKFont.metaMedium)
                     .foregroundStyle(KKTheme.textSecondary)
-                Picker("默认图源", selection: Binding(
+                Picker("自动换图来源", selection: Binding(
                     get: { module.config.activeSource },
                     set: { source in
                         module.updateConfig { $0.activeSource = source }
@@ -318,7 +308,7 @@ public struct WallpaperView: View {
             KKHairlineDivider()
 
             HStack(alignment: .center, spacing: KKSpace.sm) {
-                Text("横竖屏智能匹配")
+                Text("按屏幕方向自动匹配")
                     .font(KKFont.bodyMedium)
                     .foregroundStyle(KKTheme.textPrimary)
                 Spacer(minLength: KKSpace.sm)
@@ -331,80 +321,39 @@ public struct WallpaperView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .accessibilityLabel("横竖屏智能匹配")
-            }
-
-            if !module.screens.isEmpty {
-                KKHairlineDivider()
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("已检测显示器")
-                        .font(KKFont.metaMedium)
-                        .foregroundStyle(KKTheme.textSecondary)
-                    ForEach(module.screens) { screen in
-                        HStack(spacing: 6) {
-                            Image(systemName: screen.isVertical ? "rectangle.portrait" : "display")
-                                .font(.system(size: 11))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(KKTheme.textSecondary)
-                            Text(screen.name)
-                                .font(KKFont.meta)
-                                .foregroundStyle(KKTheme.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(screen.resolutionLabel) · \(screen.orientationLabel)")
-                                .font(KKFont.metaNumeric)
-                                .foregroundStyle(KKTheme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
+                .accessibilityLabel("按屏幕方向自动匹配")
             }
         }
         .padding(KKSpace.lg)
-        .frame(width: 310)
+        .frame(width: 280)
     }
 
     // MARK: - Floating Category Filter Bar & Auxiliary Strips
 
     private var categoryBar: some View {
         HStack(spacing: KKSpace.xs) {
-            KKGlassControlGroup(spacing: KKSpace.xs) {
-                HStack(spacing: KKSpace.xs) {
-                    ForEach(WallpaperCategory.allCases) { category in
-                        let selected = module.selectedCategory == category
-                        Button {
-                            module.loadCategory(category)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: category.iconName)
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(category.displayTitle)
-                                    .lineLimit(1)
-                                if category == .favorites && !module.config.favorites.isEmpty {
-                                    Text("\(module.config.favorites.count)")
-                                        .font(KKFont.metaNumeric)
-                                        .opacity(0.8)
-                                }
-                            }
-                        }
-                        .buttonStyle(
-                            KKGlassCapsuleButtonStyle(
-                                isSelected: selected,
-                                horizontalPadding: 11,
-                                verticalPadding: 5
-                            )
-                        )
+            KKSegmentedControl(
+                items: WallpaperCategory.allCases,
+                selection: module.selectedCategory,
+                onSelect: { category in
+                    module.loadCategory(category)
+                },
+                title: { category in
+                    if category == .favorites && !module.config.favorites.isEmpty {
+                        return "\(category.displayTitle) \(module.config.favorites.count)"
                     }
-                }
-            }
+                    return category.displayTitle
+                },
+                icon: { $0.iconName }
+            )
+            .controlSize(.small)
 
             Spacer(minLength: KKSpace.xs)
 
             if module.supportsKeywordSearch && (module.selectedCategory == .explore || module.selectedCategory == .newest || module.selectedCategory == .vertical) {
                 KKSearchField(
                     text: $searchDraft,
-                    placeholder: module.effectiveOnlineProvider == .unsplash ? "搜索 Unsplash 5K…" : "搜索 Pexels 摄影…"
+                    placeholder: "搜索壁纸…"
                 )
                     .frame(width: 176)
                     .onSubmit {
@@ -484,7 +433,7 @@ public struct WallpaperView: View {
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(KKTheme.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本地图库目录")
+                    Text("本地壁纸文件夹")
                         .font(KKFont.bodyMedium)
                         .foregroundStyle(KKTheme.textPrimary)
                     if let path = module.config.localFolderPath, !path.isEmpty {
@@ -494,13 +443,13 @@ public struct WallpaperView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     } else {
-                        Text("支持 JPG / PNG / HEIC / WebP 自动识别横竖屏")
+                        Text("未选择文件夹")
                             .font(KKFont.meta)
                             .foregroundStyle(KKTheme.textSecondary)
                     }
                 }
                 Spacer(minLength: KKSpace.sm)
-                Button(module.config.localFolderPath == nil ? "选择目录" : "更换目录") {
+                Button(module.config.localFolderPath == nil ? "选择文件夹" : "更换文件夹") {
                     module.chooseLocalFolder()
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
@@ -619,25 +568,19 @@ public struct WallpaperView: View {
             KKEmptyState(
                 icon: "heart",
                 title: "还没有收藏壁纸",
-                detail: "悬停壁纸卡片点击心形即可收藏",
-                actionTitle: "浏览精选"
+                actionTitle: "浏览最新"
             ) {
-                module.loadCategory(.explore)
+                module.loadCategory(.newest)
             }
         case .local:
             KKEmptyState(
                 icon: "folder.badge.plus",
-                title: module.config.localFolderPath == nil ? "尚未选择本地壁纸目录" : "目录中未找到图片",
-                detail: "支持自动识别横屏与竖屏图片",
-                actionTitle: "选择目录"
-            ) {
-                module.chooseLocalFolder()
-            }
+                title: module.config.localFolderPath == nil ? "尚未选择本地壁纸文件夹" : "该文件夹中暂无图片"
+            )
         default:
             KKEmptyState(
                 icon: "photo.on.rectangle.angled",
                 title: "暂无可展示的壁纸",
-                detail: "请检查网络连接后重试",
                 actionTitle: "刷新"
             ) {
                 module.loadCategory(module.selectedCategory, forceRefresh: true)
@@ -758,28 +701,26 @@ private struct WallpaperThumbnailCard: View {
             HStack(spacing: 6) {
                 Spacer()
 
-                KKGlassControlGroup(spacing: 6) {
-                    HStack(spacing: 6) {
-                        Button(action: onToggleFavorite) {
-                            overlayCircleIcon(
-                                systemName: isFavorite ? "heart.fill" : "heart",
-                                foreground: isFavorite ? Color(nsColor: .systemPink) : Color.white
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(isFavorite ? "取消收藏" : "收藏壁纸")
-                        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏壁纸")
-
-                        Button(action: onSave) {
-                            overlayCircleIcon(
-                                systemName: "arrow.down.to.line",
-                                foreground: Color.white
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help("保存原图")
-                        .accessibilityLabel("保存原图")
+                HStack(spacing: 6) {
+                    Button(action: onToggleFavorite) {
+                        overlayCircleIcon(
+                            systemName: isFavorite ? "heart.fill" : "heart",
+                            foreground: isFavorite ? Color(nsColor: .systemPink) : Color.white
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .help(isFavorite ? "取消收藏" : "收藏壁纸")
+                    .accessibilityLabel(isFavorite ? "取消收藏" : "收藏壁纸")
+
+                    Button(action: onSave) {
+                        overlayCircleIcon(
+                            systemName: "arrow.down.to.line",
+                            foreground: Color.white
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("保存原图")
+                    .accessibilityLabel("保存原图")
                 }
             }
             .padding(KKSpace.sm)
@@ -833,7 +774,7 @@ private struct WallpaperThumbnailCard: View {
                         }
                     } label: {
                         HStack(spacing: 3) {
-                            Text("按屏幕")
+                            Text("指定屏幕")
                                 .font(KKFont.metaMedium)
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")

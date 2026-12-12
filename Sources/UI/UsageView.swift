@@ -34,17 +34,16 @@ public struct UsageView: View {
     }
 
     public var body: some View {
-        KKFloatingPageShell("用机时长") {
-            modeBadge
-
-            Picker("", selection: $selectedRange) {
-                ForEach(RangeOption.allCases) { option in
-                    Text(option.title).tag(option)
-                }
+        KKFloatingPageShell(scrollable: true) {
+            KKSegmentedControl(
+                items: RangeOption.allCases,
+                selection: $selectedRange,
+                title: { $0.title }
+            )
+        } trailing: {
+            if module.isRunning {
+                modeBadge
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 156)
 
             Button("刷新") {
                 reloadData()
@@ -87,11 +86,11 @@ public struct UsageView: View {
             if !module.isRunning {
                 KKStateBadge("已停用", tone: .neutral, showDot: false)
             } else if module.currentMode == "active" {
-                KKStateBadge("主动操作", tone: .success, showDot: true)
+                KKStateBadge("正在使用", tone: .success, showDot: true)
             } else if module.currentMode == "media" {
                 KKStateBadge("媒体观看", tone: .accent, showDot: true)
             } else {
-                KKStateBadge("当前闲置", tone: .neutral, showDot: true)
+                KKStateBadge("当前空闲", tone: .neutral, showDot: true)
             }
         }
     }
@@ -113,7 +112,6 @@ public struct UsageView: View {
             return Int(report?.mediaSeconds ?? 0)
         }()
 
-        let boundaryHour = settings.usageDayBoundaryHour
         let scopeTitle: String = {
             if selectedRange == .today {
                 return "今日"
@@ -127,7 +125,7 @@ public struct UsageView: View {
         return HStack(alignment: .top, spacing: KKSpace.md) {
             KKPlatter {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("\(scopeTitle)净活跃时长")
+                    Text("\(scopeTitle)活跃时长")
                         .font(KKFont.meta)
                         .foregroundStyle(KKTheme.textSecondary)
                         .lineLimit(1)
@@ -135,11 +133,6 @@ public struct UsageView: View {
                         .font(KKFont.titleNumeric)
                         .foregroundStyle(KKTheme.textPrimary)
                         .lineLimit(1)
-                    Text(verbatim: "闲置 > \(settings.usageIdleThresholdSec) s 自动扣减")
-                        .font(KKFont.metaNumeric)
-                        .foregroundStyle(KKTheme.textTertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -155,11 +148,6 @@ public struct UsageView: View {
                         .font(KKFont.titleNumeric)
                         .foregroundStyle(KKTheme.textPrimary)
                         .lineLimit(1)
-                    Text("无输入播放时长")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textTertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -175,11 +163,6 @@ public struct UsageView: View {
                         .font(KKFont.titleNumeric)
                         .foregroundStyle(KKTheme.textPrimary)
                         .lineLimit(1)
-                    Text(String(format: "每日 %02d:00 切日", boundaryHour))
-                        .font(KKFont.metaNumeric)
-                        .foregroundStyle(KKTheme.textTertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -200,18 +183,9 @@ public struct UsageView: View {
     // MARK: - Chart Card
 
     private var chartCard: some View {
-        KKGroupedSection(selectedRange == .today ? "24 小时分时段分布" : "近 7 天趋势") {
+        KKGroupedSection(selectedRange == .today ? "24 小时分布" : "近 7 天趋势") {
             HStack(spacing: KKSpace.md) {
-                if selectedRange == .sevenDays, inspectedDayKey != nil {
-                    Button("返回汇总") {
-                        inspectedDayKey = nil
-                    }
-                    .buttonStyle(.plain)
-                    .font(KKFont.metaMedium)
-                    .foregroundStyle(KKTheme.accent)
-                    .lineLimit(1)
-                }
-                legendItem(label: "主动操作", color: KKTheme.accent)
+                legendItem(label: "活跃使用", color: KKTheme.accent)
                 legendItem(label: "媒体观看", color: KKTheme.accent.opacity(0.32))
             }
         } content: {
@@ -224,14 +198,12 @@ public struct UsageView: View {
     }
 
     private func inspectedDayHourlyCard(dayKey: String) -> some View {
-        KKGroupedSection("\(dayKey) 24 小时分时段分布") {
+        KKGroupedSection("\(dayKey) 24 小时分布") {
             Button("关闭") {
                 inspectedDayKey = nil
             }
-            .buttonStyle(.plain)
-            .font(KKFont.metaMedium)
-            .foregroundStyle(KKTheme.accent)
-            .lineLimit(1)
+            .buttonStyle(KKSecondaryButtonStyle())
+            .controlSize(.small)
         } content: {
             hourlyBarChart
         }
@@ -308,7 +280,7 @@ public struct UsageView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .help(
                                 String(
-                                    format: "%02d:00  主动 %@ · 媒体 %@",
+                                    format: "%02d:00  活跃 %@ · 媒体 %@",
                                     bucket.hour,
                                     KKFormat.durationZH(Int(bucket.activeSeconds)),
                                     KKFormat.durationZH(Int(bucket.mediaSeconds))
@@ -496,7 +468,7 @@ public struct UsageView: View {
                 KKEmptyState(
                     icon: "globe",
                     title: "暂无域名记录",
-                    detail: "支持主流浏览器，自动跳过隐私窗口。"
+                    detail: "自动统计主流浏览器，跳过无痕窗口。"
                 )
             } else {
                 let topSlice = Array(domains.prefix(12))

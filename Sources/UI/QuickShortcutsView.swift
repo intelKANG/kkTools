@@ -1,22 +1,35 @@
 import AppKit
+import Carbon
 import SwiftUI
 import UniformTypeIdentifiers
 
 public struct QuickShortcutsView: View {
-    public enum ModeTab: String, CaseIterable, Identifiable {
-        case direct = "单键直达"
-        case leader = "先导键"
+    public enum ModeTab: String, CaseIterable, Identifiable, Hashable {
+        case globalHotkeys = "全局快捷键"
+        case direct = "应用直达"
+        case leader = "快捷键面板"
 
         public var id: String { rawValue }
+
+        var icon: String {
+            switch self {
+            case .globalHotkeys: return "keyboard"
+            case .direct: return "command.square"
+            case .leader: return "list.bullet.indent"
+            }
+        }
     }
 
     @ObservedObject private var module: QuickShortcutsModule
+    @ObservedObject private var registry = ModuleRegistry.shared
     @ObservedObject private var hotkeyManager = HotkeyManager.shared
     @ObservedObject private var settings = SettingsStore.shared
 
-    @State private var selectedTab: ModeTab = .direct
+    private var externalTab: Binding<ModeTab>?
+    @State private var localTab: ModeTab = .globalHotkeys
     @State private var recordingTargetID: String?
     @State private var conflictMessage: String?
+    @State private var conflictIsSystemShortcut: Bool = false
 
     // Direct shortcut editor sheet state
     @State private var showingDirectEditor = false
@@ -32,20 +45,54 @@ public struct QuickShortcutsView: View {
         let initialIsGroup: Bool
     }
 
-    public init(module: QuickShortcutsModule) {
+    private struct GlobalHotkeyModuleGroup: Identifiable {
+        let moduleId: String
+        let moduleName: String
+        let entries: [HotkeyManager.RegisteredEntry]
+
+        var id: String { moduleId }
+    }
+
+    public init(module: QuickShortcutsModule, selectedTab: Binding<ModeTab>? = nil) {
         self.module = module
+        self.externalTab = selectedTab
+        _localTab = State(initialValue: selectedTab?.wrappedValue ?? .globalHotkeys)
+    }
+
+    private var activeTab: ModeTab {
+        externalTab?.wrappedValue ?? localTab
+    }
+
+    private func setActiveTab(_ tab: ModeTab) {
+        if let externalTab {
+            externalTab.wrappedValue = tab
+        } else {
+            localTab = tab
+        }
     }
 
     public var body: some View {
-        KKFloatingPageShell("快捷触发", scrollable: false) {
-            if selectedTab == .direct {
+        KKFloatingPageShell(scrollable: true) {
+            modeSwitcherBar
+        } trailing: {
+            switch activeTab {
+            case .globalHotkeys:
+                Button("全部恢复默认") {
+                    resetAllGlobalHotkeys()
+                }
+                .buttonStyle(KKSecondaryButtonStyle())
+                .disabled(globalHotkeyEntries.isEmpty)
+                .lineLimit(1)
+
+            case .direct:
                 Button("添加快捷键") {
                     stopRecording()
                     editingDirectItem = nil
                     showingDirectEditor = true
                 }
                 .buttonStyle(KKPrimaryButtonStyle())
-            } else {
+
+            case .leader:
                 Button("添加动作") {
                     stopRecording()
                     leaderEditorContext = LeaderEditorContext(
@@ -55,44 +102,39 @@ public struct QuickShortcutsView: View {
                     )
                 }
                 .buttonStyle(KKPrimaryButtonStyle())
-            }
 
-            KKHelpPopoverButton(
-                title: "快捷触发",
-                tips: [
-                    "单键直达可为应用、目录、网址、Shell 命令或快捷指令绑定独立全局快捷键，应用类动作支持再按自动隐藏。",
-                    "先导键只占用一个全局快捷键，唤醒后按字母连招触发，兼容中文输入法。",
-                    "在先导键浮层中按住 ⌥ 可连续触发，按住 ⌃ 可批量运行整组动作。"
-                ],
-                helpText: "查看使用说明",
-                width: 310
-            )
+                KKHelpPopoverButton(
+                    title: "使用技巧",
+                    tips: [
+                        "按下触发快捷键弹出面板，再按字母键执行动作，兼容中文输入法。",
+                        "按住 ⌥ 可连续触发多个动作，按住 ⌃ 可一次运行整组动作。"
+                    ],
+                    helpText: "快捷键面板使用技巧",
+                    width: 280
+                )
+            }
         } content: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: KKSpace.lg) {
-                    KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
-
-                    if let conflict = conflictMessage {
-                        conflictBanner(conflict)
-                    }
-
-                    if selectedTab == .direct {
-                        directShortcutsSection
-                    } else {
-                        leaderKeySection
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, KKSpace.workspacePadding)
-                .padding(.top, KKSpace.xs)
-                .padding(.bottom, KKSpace.lg)
+            if activeTab != .globalHotkeys {
+                KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
             }
-            .kkFloatingTopBar {
-                modeSwitcherBar
+
+            if let conflict = conflictMessage {
+                conflictBanner(conflict)
+            }
+
+            switch activeTab {
+            case .globalHotkeys:
+                globalHotkeysSection
+            case .direct:
+                directShortcutsSection
+            case .leader:
+                leaderKeySection
             }
         }
-        .onChange(of: selectedTab) { _, _ in
+        .onChange(of: activeTab) { _, _ in
             stopRecording()
+            conflictMessage = nil
+            conflictIsSystemShortcut = false
         }
         .onDisappear {
             stopRecording()
@@ -124,37 +166,16 @@ public struct QuickShortcutsView: View {
         }
     }
 
-    // MARK: - Floating Mode Switcher
+    // MARK: - Toolbar Mode Switcher
 
     private var modeSwitcherBar: some View {
-        HStack(spacing: KKSpace.sm) {
-            KKGlassControlGroup(spacing: KKSpace.xs) {
-                HStack(spacing: KKSpace.xs) {
-                    ForEach(ModeTab.allCases) { tab in
-                        let isSelected = selectedTab == tab
-                        Button {
-                            selectedTab = tab
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: tab == .direct ? "command.square" : "list.bullet.indent")
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(tab.rawValue)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(
-                            KKGlassCapsuleButtonStyle(
-                                isSelected: isSelected,
-                                horizontalPadding: 13,
-                                verticalPadding: 5
-                            )
-                        )
-                    }
-                }
-            }
-
-            Spacer(minLength: 0)
-        }
+        KKSegmentedControl(
+            items: ModeTab.allCases,
+            selection: activeTab,
+            onSelect: { setActiveTab($0) },
+            title: { $0.rawValue },
+            icon: { $0.icon }
+        )
     }
 
     // MARK: - Conflict Banner
@@ -169,13 +190,17 @@ public struct QuickShortcutsView: View {
                 .font(KKFont.meta)
                 .foregroundStyle(KKTheme.textPrimary)
             Spacer(minLength: KKSpace.sm)
-            Button("键盘设置") {
-                openKeyboardSettings()
+            if conflictIsSystemShortcut {
+                Button("键盘设置") {
+                    openKeyboardSettings()
+                }
+                .buttonStyle(KKSecondaryButtonStyle())
+                .lineLimit(1)
             }
-            .buttonStyle(KKSecondaryButtonStyle())
 
             Button("关闭") {
                 conflictMessage = nil
+                conflictIsSystemShortcut = false
             }
             .buttonStyle(.plain)
             .font(KKFont.metaMedium)
@@ -194,6 +219,234 @@ public struct QuickShortcutsView: View {
         )
     }
 
+    // MARK: - Tab 0: Global Hotkeys (Grouped by Module)
+
+    private var globalHotkeyEntries: [HotkeyManager.RegisteredEntry] {
+        hotkeyManager.allActions().filter { !$0.action.id.hasPrefix("quick_shortcuts.direct.") }
+    }
+
+    private var globalHotkeyGroups: [GlobalHotkeyModuleGroup] {
+        let grouped = Dictionary(grouping: globalHotkeyEntries, by: \.moduleId)
+        let orderedIds = registry.modules.map(\.id)
+        let extraIds = grouped.keys.filter { !orderedIds.contains($0) }.sorted()
+        let allIds = orderedIds + extraIds
+        return allIds.compactMap { moduleId in
+            guard let items = grouped[moduleId], !items.isEmpty else { return nil }
+            return GlobalHotkeyModuleGroup(
+                moduleId: moduleId,
+                moduleName: moduleDisplayName(moduleId),
+                entries: items
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var globalHotkeysSection: some View {
+        let groups = globalHotkeyGroups
+        if groups.isEmpty {
+            KKPlatter(padding: KKSpace.lg) {
+                KKEmptyState(
+                    icon: "keyboard",
+                    title: "当前没有已注册的全局快捷键",
+                    detail: "请先在“设置”中启用需要快捷键的模块。"
+                )
+            }
+        } else {
+            ForEach(Array(groups.enumerated()), id: \.element.id) { _, group in
+                KKGroupedSection(group.moduleName, padding: KKSpace.md) {
+                    Text("\(group.entries.count) 项")
+                        .font(KKFont.metaNumeric)
+                        .foregroundStyle(KKTheme.textSecondary)
+                        .lineLimit(1)
+                } content: {
+                    ForEach(Array(group.entries.enumerated()), id: \.element.action.id) { index, entry in
+                        globalHotkeyRow(entry)
+                        if index < group.entries.count - 1 {
+                            KKHairlineDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func globalHotkeyRow(_ entry: HotkeyManager.RegisteredEntry) -> some View {
+        let actionId = entry.action.id
+        let recID = "global:\(actionId)"
+        let regErr = hotkeyManager.registrationError(forActionId: actionId)
+        let sysWarn = hotkeyManager.systemConflictWarning(forActionId: actionId)
+
+        return HStack(spacing: KKSpace.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.action.title)
+                    .font(KKFont.body)
+                    .foregroundStyle(KKTheme.textPrimary)
+                    .lineLimit(1)
+
+                if let regErr {
+                    HStack(spacing: KKSpace.xs) {
+                        Text(regErr)
+                            .font(KKFont.meta)
+                            .foregroundStyle(KKTheme.statusDanger)
+                            .lineLimit(1)
+                        Button("键盘设置") {
+                            openKeyboardSettings()
+                        }
+                        .buttonStyle(.plain)
+                        .font(KKFont.metaMedium)
+                        .foregroundStyle(KKTheme.accent)
+                        .lineLimit(1)
+                    }
+                } else if let sysWarn {
+                    HStack(spacing: KKSpace.xs) {
+                        Text(sysWarn)
+                            .font(KKFont.meta)
+                            .foregroundStyle(KKTheme.statusWarning)
+                            .lineLimit(1)
+                        Button("键盘设置") {
+                            openKeyboardSettings()
+                        }
+                        .buttonStyle(.plain)
+                        .font(KKFont.metaMedium)
+                        .foregroundStyle(KKTheme.accent)
+                        .lineLimit(1)
+                    }
+                }
+            }
+
+            Spacer(minLength: KKSpace.sm)
+
+            KKShortcutRecorder(
+                binding: entry.binding,
+                isRecording: recordingTargetID == recID,
+                hasError: regErr != nil,
+                hasWarning: sysWarn != nil,
+                onStartRecording: {
+                    startRecording(targetID: recID)
+                },
+                onCancelRecording: {
+                    if recordingTargetID == recID {
+                        stopRecording()
+                    }
+                },
+                onClearShortcut: {
+                    stopRecording()
+                    conflictMessage = nil
+                    conflictIsSystemShortcut = false
+                    hotkeyManager.updateBinding(nil, forActionId: actionId, settings: settings)
+                },
+                onRecordCandidate: { candidate in
+                    applyGlobalHotkeyCandidate(candidate, for: actionId, currentBinding: entry.binding)
+                }
+            )
+            .frame(width: 112, height: 26)
+
+            if entry.binding != nil {
+                Button {
+                    stopRecording()
+                    conflictMessage = nil
+                    conflictIsSystemShortcut = false
+                    hotkeyManager.updateBinding(nil, forActionId: actionId, settings: settings)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KKTheme.textTertiary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help("清除此快捷键")
+                .accessibilityLabel("清除 \(entry.action.title) 快捷键")
+            } else {
+                Color.clear.frame(width: 20, height: 20)
+            }
+
+            Button("恢复默认") {
+                stopRecording()
+                conflictMessage = nil
+                conflictIsSystemShortcut = false
+                hotkeyManager.resetToDefault(
+                    forActionId: actionId,
+                    settings: settings
+                )
+                if let sysErr = hotkeyManager.registrationError(forActionId: actionId) {
+                    conflictMessage = sysErr
+                    conflictIsSystemShortcut = true
+                } else if let warn = hotkeyManager.systemConflictWarning(forActionId: actionId) {
+                    conflictMessage = warn
+                    conflictIsSystemShortcut = true
+                }
+            }
+            .buttonStyle(.plain)
+            .font(KKFont.meta)
+            .foregroundStyle(KKTheme.textSecondary)
+            .lineLimit(1)
+        }
+        .padding(.vertical, 7)
+    }
+
+    private func resetAllGlobalHotkeys() {
+        stopRecording()
+        conflictMessage = nil
+        conflictIsSystemShortcut = false
+        let entries = globalHotkeyEntries
+        for entry in entries {
+            hotkeyManager.resetToDefault(forActionId: entry.action.id, settings: settings)
+        }
+        if let firstErr = entries.compactMap({ hotkeyManager.registrationError(forActionId: $0.action.id) }).first {
+            conflictMessage = firstErr
+            conflictIsSystemShortcut = true
+        } else if let firstWarn = entries.compactMap({ hotkeyManager.systemConflictWarning(forActionId: $0.action.id) }).first {
+            conflictMessage = firstWarn
+            conflictIsSystemShortcut = true
+        }
+        HUDToast.shared.show("已恢复全部全局快捷键默认设置", style: .info)
+    }
+
+    private func applyGlobalHotkeyCandidate(
+        _ candidate: HotkeyBinding,
+        for actionId: String,
+        currentBinding: HotkeyBinding?
+    ) {
+        let formatted = HotkeyManager.format(binding: candidate)
+
+        // 1. Check conflict against other kkTools actions (including direct & leader shortcuts)
+        if let conflict = hotkeyManager.conflict(for: candidate, excludingActionId: actionId) {
+            NSSound.beep()
+            stopRecording()
+            conflictMessage = "快捷键 \(formatted) 与 \(conflict.title) 冲突，请更换其他组合键。"
+            conflictIsSystemShortcut = false
+            return
+        }
+
+        // 2. Check conflict against kkTools' own NSApp.mainMenu (`⌘Q`, `⌘W`, `⌘M`, `⌘C`, `⌘V`, etc.)
+        if candidate != currentBinding,
+           let menuTitle = HotkeyManager.mainMenuConflictTitle(for: candidate) {
+            NSSound.beep()
+            stopRecording()
+            conflictMessage = "快捷键 \(formatted) 已被应用菜单 \(menuTitle) 保留，请更换其他组合键。"
+            conflictIsSystemShortcut = false
+            return
+        }
+
+        // 3. Resume global hotkeys first so updateBinding immediately registers with Carbon and checks OS Symbolic HotKeys
+        stopRecording()
+        conflictMessage = nil
+        conflictIsSystemShortcut = false
+        hotkeyManager.updateBinding(candidate, forActionId: actionId, settings: settings)
+
+        if let sysErr = hotkeyManager.registrationError(forActionId: actionId) {
+            conflictMessage = sysErr
+            conflictIsSystemShortcut = true
+        } else if let sysDesc = HotkeyManager.systemShortcutDescription(for: candidate) {
+            conflictMessage = "快捷键 \(formatted) 已被系统 \(sysDesc) 占用，可能被优先拦截。"
+            conflictIsSystemShortcut = true
+        }
+    }
+
+    private func moduleDisplayName(_ id: String) -> String {
+        registry.module(id: id)?.name ?? id
+    }
+
     // MARK: - Tab 1: Direct Shortcuts
 
     private var directShortcutsSection: some View {
@@ -202,13 +455,8 @@ public struct QuickShortcutsView: View {
                 KKGroupedSection {
                     KKEmptyState(
                         icon: "command.square",
-                        title: "尚未添加直达快捷键",
-                        detail: "添加常用应用或命令并录制全局快捷键即可一键直达",
-                        actionTitle: "添加快捷键"
-                    ) {
-                        editingDirectItem = nil
-                        showingDirectEditor = true
-                    }
+                        title: "尚未添加直达快捷键"
+                    )
                 }
             } else {
                 KKGroupedSection("直达列表", padding: 0) {
@@ -295,19 +543,42 @@ public struct QuickShortcutsView: View {
                     startRecording(targetID: recID)
                 },
                 onCancelRecording: {
-                    stopRecording()
+                    if recordingTargetID == recID {
+                        stopRecording()
+                    }
                 },
                 onClearShortcut: {
                     stopRecording()
+                    conflictMessage = nil
+                    conflictIsSystemShortcut = false
                     _ = module.setDirectShortcutBinding(id: item.id, binding: nil)
                 },
                 onRecordCandidate: { candidate in
-                    if let err = module.setDirectShortcutBinding(id: item.id, binding: candidate) {
-                        conflictMessage = err
-                    } else {
-                        conflictMessage = nil
+                    if candidate != item.binding,
+                       let menuTitle = HotkeyManager.mainMenuConflictTitle(for: candidate) {
+                        NSSound.beep()
+                        stopRecording()
+                        let formatted = HotkeyManager.format(binding: candidate)
+                        conflictMessage = "快捷键 \(formatted) 已被应用菜单 \(menuTitle) 保留，请更换其他组合键。"
+                        conflictIsSystemShortcut = false
+                        return
                     }
                     stopRecording()
+                    if let err = module.setDirectShortcutBinding(id: item.id, binding: candidate) {
+                        NSSound.beep()
+                        conflictMessage = err
+                        conflictIsSystemShortcut = false
+                    } else if let sysErr = hotkeyManager.registrationError(forActionId: item.actionID) {
+                        conflictMessage = sysErr
+                        conflictIsSystemShortcut = true
+                    } else if let sysDesc = HotkeyManager.systemShortcutDescription(for: candidate) {
+                        let formatted = HotkeyManager.format(binding: candidate)
+                        conflictMessage = "快捷键 \(formatted) 已被系统 \(sysDesc) 占用，可能被优先拦截。"
+                        conflictIsSystemShortcut = true
+                    } else {
+                        conflictMessage = nil
+                        conflictIsSystemShortcut = false
+                    }
                 }
             )
             .frame(width: 112, height: 26)
@@ -381,37 +652,30 @@ public struct QuickShortcutsView: View {
         let leaderSysWarn = hotkeyManager.systemConflictWarnings[QuickShortcutsModule.leaderHotkeyActionID]
 
         return VStack(alignment: .leading, spacing: KKSpace.lg) {
-            KKGroupedSection("先导键设置") {
-                KKGlassControlGroup(spacing: KKSpace.xs) {
-                    HStack(spacing: KKSpace.xs) {
-                        Button("导入 JSON") {
-                            importLeaderKeyJSON()
-                        }
-                        .buttonStyle(KKSecondaryButtonStyle())
-
-                        Button("导出 JSON") {
-                            exportLeaderKeyJSON()
-                        }
-                        .buttonStyle(KKSecondaryButtonStyle())
-
-                        Button("恢复默认") {
-                            module.resetLeaderTreeToDefault()
-                            HUDToast.shared.show("已恢复默认先导键菜单", style: .info)
-                        }
-                        .buttonStyle(KKSecondaryButtonStyle())
+            KKGroupedSection("面板触发设置") {
+                HStack(spacing: KKSpace.xs) {
+                    Button("导入 JSON") {
+                        importLeaderKeyJSON()
                     }
+                    .buttonStyle(KKSecondaryButtonStyle())
+
+                    Button("导出 JSON") {
+                        exportLeaderKeyJSON()
+                    }
+                    .buttonStyle(KKSecondaryButtonStyle())
+
+                    Button("恢复默认") {
+                        module.resetLeaderTreeToDefault()
+                        HUDToast.shared.show("已恢复默认面板动作", style: .info)
+                    }
+                    .buttonStyle(KKSecondaryButtonStyle())
                 }
             } content: {
                 VStack(alignment: .leading, spacing: KKSpace.sm) {
                     HStack(spacing: KKSpace.md) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("唤醒快捷键")
-                                .font(KKFont.bodyMedium)
-                                .foregroundStyle(KKTheme.textPrimary)
-                            Text("⌥ 连续触发 · ⌃ 整组批量运行")
-                                .font(KKFont.meta)
-                                .foregroundStyle(KKTheme.textSecondary)
-                        }
+                        Text("触发快捷键")
+                            .font(KKFont.bodyMedium)
+                            .foregroundStyle(KKTheme.textPrimary)
                         Spacer(minLength: KKSpace.sm)
                         HStack(spacing: KKSpace.sm) {
                             KKShortcutRecorder(
@@ -423,10 +687,14 @@ public struct QuickShortcutsView: View {
                                     startRecording(targetID: leaderRecID)
                                 },
                                 onCancelRecording: {
-                                    stopRecording()
+                                    if recordingTargetID == leaderRecID {
+                                        stopRecording()
+                                    }
                                 },
                                 onClearShortcut: {
                                     stopRecording()
+                                    conflictMessage = nil
+                                    conflictIsSystemShortcut = false
                                     hotkeyManager.updateBinding(
                                         nil,
                                         forActionId: QuickShortcutsModule.leaderHotkeyActionID,
@@ -434,24 +702,16 @@ public struct QuickShortcutsView: View {
                                     )
                                 },
                                 onRecordCandidate: { candidate in
-                                    if let conflict = hotkeyManager.entries.values.first(where: {
-                                        $0.action.id != QuickShortcutsModule.leaderHotkeyActionID && $0.binding == candidate
-                                    }) {
-                                        conflictMessage = "与 \(conflict.action.title) 冲突"
-                                    } else {
-                                        conflictMessage = nil
-                                        hotkeyManager.updateBinding(
-                                            candidate,
-                                            forActionId: QuickShortcutsModule.leaderHotkeyActionID,
-                                            settings: settings
-                                        )
-                                    }
-                                    stopRecording()
+                                    applyGlobalHotkeyCandidate(
+                                        candidate,
+                                        for: QuickShortcutsModule.leaderHotkeyActionID,
+                                        currentBinding: leaderEntry?.binding
+                                    )
                                 }
                             )
                             .frame(width: 112, height: 26)
 
-                            Button("预览浮层") {
+                            Button("预览面板") {
                                 stopRecording()
                                 module.showLeaderOverlay()
                             }
@@ -492,7 +752,7 @@ public struct QuickShortcutsView: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .symbolRenderingMode(.hierarchical)
                                 .foregroundStyle(KKTheme.statusWarning)
-                            Text("配置校验提示（\(module.validationIssues.count) 项）")
+                            Text("配置冲突（\(module.validationIssues.count) 项）")
                                 .font(KKFont.bodyMediumNumeric)
                                 .foregroundStyle(KKTheme.textPrimary)
                         }
@@ -505,7 +765,7 @@ public struct QuickShortcutsView: View {
                 }
             }
 
-            KKGroupedSection("触发树", padding: 0) {
+            KKGroupedSection("动作列表", padding: 0) {
                 Button("+ 新建分组") {
                     leaderEditorContext = LeaderEditorContext(
                         parentID: module.leaderRoot.id,
@@ -513,21 +773,13 @@ public struct QuickShortcutsView: View {
                         initialIsGroup: true
                     )
                 }
-                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 10, verticalPadding: 4))
+                .buttonStyle(KKSecondaryButtonStyle())
             } content: {
                 if module.leaderRoot.children.isEmpty {
                     KKEmptyState(
                         icon: "list.bullet.indent",
-                        title: "暂无先导键动作",
-                        detail: "添加根级动作或分组即可开始使用连招菜单",
-                        actionTitle: "添加动作"
-                    ) {
-                        leaderEditorContext = LeaderEditorContext(
-                            parentID: module.leaderRoot.id,
-                            existing: nil,
-                            initialIsGroup: false
-                        )
-                    }
+                        title: "暂无面板动作"
+                    )
                 } else {
                     ForEach(Array(module.leaderRoot.children.enumerated()), id: \.element.id) { idx, child in
                         leaderTreeNodeView(child, parentID: module.leaderRoot.id, depth: 0)
@@ -598,26 +850,24 @@ public struct QuickShortcutsView: View {
                     Spacer(minLength: KKSpace.sm)
 
                     if node.isGroup {
-                        KKGlassControlGroup(spacing: KKSpace.xs) {
-                            HStack(spacing: KKSpace.xs) {
-                                Button("+ 子动作") {
-                                    leaderEditorContext = LeaderEditorContext(
-                                        parentID: node.id,
-                                        existing: nil,
-                                        initialIsGroup: false
-                                    )
-                                }
-                                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
-
-                                Button("+ 子分组") {
-                                    leaderEditorContext = LeaderEditorContext(
-                                        parentID: node.id,
-                                        existing: nil,
-                                        initialIsGroup: true
-                                    )
-                                }
-                                .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
+                        HStack(spacing: KKSpace.xs) {
+                            Button("+ 子动作") {
+                                leaderEditorContext = LeaderEditorContext(
+                                    parentID: node.id,
+                                    existing: nil,
+                                    initialIsGroup: false
+                                )
                             }
+                            .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
+
+                            Button("+ 子分组") {
+                                leaderEditorContext = LeaderEditorContext(
+                                    parentID: node.id,
+                                    existing: nil,
+                                    initialIsGroup: true
+                                )
+                            }
+                            .buttonStyle(KKGlassCapsuleButtonStyle(isSelected: false, horizontalPadding: 8, verticalPadding: 3))
                         }
                     } else {
                         Button {
@@ -702,15 +952,17 @@ public struct QuickShortcutsView: View {
 
     private func startRecording(targetID: String) {
         conflictMessage = nil
+        conflictIsSystemShortcut = false
         recordingTargetID = targetID
         hotkeyManager.setSuspended(true)
     }
 
     private func stopRecording() {
-        if recordingTargetID != nil {
-            recordingTargetID = nil
+        let wasRecording = (recordingTargetID != nil)
+        recordingTargetID = nil
+        if wasRecording || hotkeyManager.isSuspended {
+            hotkeyManager.setSuspended(false)
         }
-        hotkeyManager.setSuspended(false)
     }
 
     private func openKeyboardSettings() {
@@ -729,12 +981,12 @@ public struct QuickShortcutsView: View {
         panel.allowedContentTypes = [.json]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.title = "导入先导键配置文件"
+        panel.title = "导入快捷键面板配置"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let data = try Data(contentsOf: url)
                 let count = try module.importLeaderKeyJSON(data)
-                HUDToast.shared.show("已导入 \(count) 个先导键快捷动作", style: .success)
+                HUDToast.shared.show("已导入 \(count) 个快捷动作", style: .success)
             } catch {
                 HUDToast.shared.show("导入失败：\(error.localizedDescription)", style: .error)
             }
@@ -745,7 +997,7 @@ public struct QuickShortcutsView: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "leaderkey-config.json"
-        panel.title = "导出先导键 JSON 配置"
+        panel.title = "导出快捷键面板配置"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let data = try module.exportLeaderKeyJSON()
@@ -774,24 +1026,22 @@ private struct DirectShortcutEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            Text(existing == nil ? "添加单键直达快捷键" : "编辑单键直达快捷键")
+            Text(existing == nil ? "添加直达快捷键" : "编辑直达快捷键")
                 .font(KKFont.section)
 
             VStack(alignment: .leading, spacing: KKSpace.sm) {
                 Text("动作类型")
                     .font(KKFont.metaMedium)
                     .foregroundStyle(KKTheme.textSecondary)
-                Picker("", selection: $actionKind) {
-                    ForEach(ShortcutActionKind.allCases) { kind in
-                        Text(shortActionKindTitle(kind)).tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                KKSegmentedControl(
+                    items: ShortcutActionKind.allCases,
+                    selection: $actionKind,
+                    title: { shortActionKindTitle($0) }
+                )
             }
 
             VStack(alignment: .leading, spacing: KKSpace.xs) {
-                Text("目标路径 / 地址 / 命令")
+                Text(targetFieldTitle(actionKind))
                     .font(KKFont.metaMedium)
                     .foregroundStyle(KKTheme.textSecondary)
                 HStack(spacing: KKSpace.sm) {
@@ -823,7 +1073,7 @@ private struct DirectShortcutEditorSheet: View {
             }
 
             VStack(alignment: .leading, spacing: KKSpace.xs) {
-                Text("显示名称（可选，留空自动推断）")
+                Text("显示名称（可选，留空自动获取）")
                     .font(KKFont.metaMedium)
                     .foregroundStyle(KKTheme.textSecondary)
                 TextField("例如 微信 / 下载目录 / 重启服务", text: $name)
@@ -882,6 +1132,13 @@ private struct DirectShortcutEditorSheet: View {
 // MARK: - Leader Node Editor Sheet (Group or Action)
 
 private struct LeaderNodeEditorSheet: View {
+    private enum EntryKind: String, CaseIterable, Identifiable, Hashable {
+        case action = "快捷动作"
+        case group = "子分组"
+
+        var id: String { rawValue }
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     let existing: LeaderNode?
@@ -898,22 +1155,21 @@ private struct LeaderNodeEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            Text(existing == nil ? (isGroup ? "新建先导键分组" : "新建先导键动作") : "编辑先导键条目")
+            Text(existing == nil ? (isGroup ? "新建分组" : "新建快捷动作") : "编辑条目")
                 .font(KKFont.section)
 
             if existing == nil {
-                Picker("", selection: $isGroup) {
-                    Text("快捷动作").tag(false)
-                    Text("子分组").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 220)
+                KKSegmentedControl(
+                    items: EntryKind.allCases,
+                    selection: isGroup ? EntryKind.group : EntryKind.action,
+                    onSelect: { isGroup = ($0 == .group) },
+                    title: { $0.rawValue }
+                )
             }
 
             HStack(spacing: KKSpace.md) {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("触发单键")
+                    Text("触发按键")
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
                     TextField("a-z / 0-9", text: $keyText)
@@ -943,17 +1199,15 @@ private struct LeaderNodeEditorSheet: View {
                     Text("动作类型")
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
-                    Picker("", selection: $actionKind) {
-                        ForEach(ShortcutActionKind.allCases) { kind in
-                            Text(shortActionKindTitle(kind)).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    KKSegmentedControl(
+                        items: ShortcutActionKind.allCases,
+                        selection: $actionKind,
+                        title: { shortActionKindTitle($0) }
+                    )
                 }
 
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("目标路径 / 地址 / 命令")
+                    Text(targetFieldTitle(actionKind))
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
                     HStack(spacing: KKSpace.sm) {
@@ -1047,9 +1301,19 @@ private func shortActionKindTitle(_ kind: ShortcutActionKind) -> String {
     switch kind {
     case .application: return "应用"
     case .folder: return "文件/目录"
-    case .url: return "网址/URL"
-    case .command: return "Shell"
+    case .url: return "网址"
+    case .command: return "命令"
     case .shortcut: return "快捷指令"
+    }
+}
+
+private func targetFieldTitle(_ kind: ShortcutActionKind) -> String {
+    switch kind {
+    case .application: return "应用路径"
+    case .folder: return "文件或文件夹路径"
+    case .url: return "网址链接"
+    case .command: return "终端命令"
+    case .shortcut: return "快捷指令名称"
     }
 }
 
@@ -1075,5 +1339,370 @@ private func pickFolderOrFile(onPick: (String, String) -> Void) {
     panel.title = "选择文件或文件夹"
     if panel.runModal() == .OK, let url = panel.url {
         onPick(url.path, url.lastPathComponent)
+    }
+}
+
+// MARK: - Native AppKit Shortcut Recorder (`sindresorhus/KeyboardShortcuts` `RecorderCocoa` Pattern)
+
+struct KKShortcutRecorder: NSViewRepresentable {
+    let binding: HotkeyBinding?
+    let isRecording: Bool
+    let hasError: Bool
+    let hasWarning: Bool
+    let onStartRecording: () -> Void
+    let onCancelRecording: () -> Void
+    let onClearShortcut: () -> Void
+    let onRecordCandidate: (HotkeyBinding) -> Void
+
+    func makeNSView(context: Context) -> KKShortcutRecorderControl {
+        let control = KKShortcutRecorderControl(frame: NSRect(x: 0, y: 0, width: 112, height: 26))
+        applyProps(to: control)
+        return control
+    }
+
+    func updateNSView(_ nsView: KKShortcutRecorderControl, context: Context) {
+        applyProps(to: nsView)
+    }
+
+    private func applyProps(to control: KKShortcutRecorderControl) {
+        control.onStartRecording = onStartRecording
+        control.onCancelRecording = onCancelRecording
+        control.onClearShortcut = onClearShortcut
+        control.onRecordCandidate = onRecordCandidate
+        control.configure(
+            binding: binding,
+            isRecording: isRecording,
+            hasError: hasError,
+            hasWarning: hasWarning
+        )
+    }
+}
+
+/// AppKit `NSView` shortcut recorder absorbed from `sindresorhus/KeyboardShortcuts` (`RecorderCocoa.swift`):
+/// - Live `flagsChanged` modifier symbol preview (`⌘…`, `⇧⌘…`, `⌃⌥⇧⌘…`) while modifiers are held down
+/// - `performKeyEquivalent` + strong `AnyObject` `NSEvent` local monitor so menu shortcuts (`⌘Q`, `⌘W`, `⌘M`)
+///   are captured cleanly without quitting/closing the app or dropping monitors on autorelease pool drain
+/// - Automatic blur/cleanup on outside click, `Escape`, `Tab`, window resign-key, and view removal
+@MainActor
+final class KKShortcutRecorderControl: NSView {
+    var onStartRecording: (() -> Void)?
+    var onCancelRecording: (() -> Void)?
+    var onClearShortcut: (() -> Void)?
+    var onRecordCandidate: ((HotkeyBinding) -> Void)?
+
+    private let labelField = NSTextField(labelWithString: "未设置")
+    private var currentBinding: HotkeyBinding?
+    private var isRecordingState: Bool = false
+    private var hasErrorState: Bool = false
+    private var hasWarningState: Bool = false
+    private var liveModifierPreview: String = ""
+    private var canBecomeKeyFlag: Bool = false
+
+    // Strong reference required per KeyboardShortcuts `LocalEventMonitor` (prevents autorelease pool drop)
+    private var localEventMonitor: AnyObject?
+    private var windowDidResignKeyObserver: NSObjectProtocol?
+    private var windowDidBecomeKeyObserver: NSObjectProtocol?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { canBecomeKeyFlag }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 112, height: 26)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = KKSpace.radiusSmall
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+
+        labelField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        labelField.alignment = .center
+        labelField.lineBreakMode = .byTruncatingTail
+        labelField.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(labelField)
+
+        NSLayoutConstraint.activate([
+            labelField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            labelField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            labelField.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        refreshVisualAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let obs = windowDidResignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = windowDidBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func configure(
+        binding: HotkeyBinding?,
+        isRecording: Bool,
+        hasError: Bool,
+        hasWarning: Bool
+    ) {
+        let wasRecording = isRecordingState
+        currentBinding = binding
+        isRecordingState = isRecording
+        hasErrorState = hasError
+        hasWarningState = hasWarning
+
+        if isRecording && !wasRecording {
+            liveModifierPreview = ""
+            installRecordingEventMonitor()
+            if let win = window, win.firstResponder !== self {
+                win.makeFirstResponder(self)
+            }
+        } else if !isRecording && wasRecording {
+            liveModifierPreview = ""
+            removeRecordingEventMonitor()
+            if let win = window, win.firstResponder === self {
+                win.makeFirstResponder(nil)
+            }
+        }
+
+        refreshVisualAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshVisualAppearance()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeWindowObservers()
+
+        guard let window else {
+            if isRecordingState {
+                cancelRecording()
+            } else {
+                removeRecordingEventMonitor()
+            }
+            return
+        }
+
+        windowDidResignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecordingState else { return }
+                self.cancelRecording()
+            }
+        }
+
+        windowDidBecomeKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.preventInitialAutoFocus()
+            }
+        }
+
+        preventInitialAutoFocus()
+    }
+
+    private func preventInitialAutoFocus() {
+        canBecomeKeyFlag = false
+        Task { @MainActor [weak self] in
+            self?.canBecomeKeyFlag = true
+        }
+    }
+
+    private func removeWindowObservers() {
+        if let obs = windowDidResignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+            windowDidResignKeyObserver = nil
+        }
+        if let obs = windowDidBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+            windowDidBecomeKeyObserver = nil
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isRecordingState {
+            cancelRecording()
+        } else {
+            liveModifierPreview = ""
+            onStartRecording?()
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok && isRecordingState {
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecordingState, self.window?.firstResponder !== self else { return }
+                self.cancelRecording()
+            }
+        }
+        return ok
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecordingState else {
+            return super.performKeyEquivalent(with: event)
+        }
+        _ = handleKeyEventWhileRecording(event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard isRecordingState else {
+            super.keyDown(with: event)
+            return
+        }
+        if let passthrough = handleKeyEventWhileRecording(event) {
+            super.keyDown(with: passthrough)
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard isRecordingState else {
+            super.flagsChanged(with: event)
+            return
+        }
+        updateLiveModifiers(from: event.modifierFlags)
+    }
+
+    private func installRecordingEventMonitor() {
+        guard localEventMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseUp, .rightMouseUp]
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self, self.isRecordingState else { return event }
+
+            if event.type == .leftMouseUp || event.type == .rightMouseUp {
+                let pt = self.convert(event.locationInWindow, from: nil)
+                if !self.bounds.insetBy(dx: -3, dy: -3).contains(pt) {
+                    self.cancelRecording()
+                }
+                return event
+            }
+
+            if event.type == .flagsChanged {
+                self.updateLiveModifiers(from: event.modifierFlags)
+                return event
+            }
+
+            if event.type == .keyDown {
+                return self.handleKeyEventWhileRecording(event)
+            }
+
+            return event
+        } as AnyObject
+    }
+
+    private func removeRecordingEventMonitor() {
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+    }
+
+    private func updateLiveModifiers(from flags: NSEvent.ModifierFlags) {
+        let mods = HotkeyManager.carbonModifiers(from: flags)
+        let rendered = HotkeyManager.formatModifiers(mods)
+        let nextPreview = rendered.isEmpty ? "" : "\(rendered)…"
+        if liveModifierPreview != nextPreview {
+            liveModifierPreview = nextPreview
+            refreshVisualAppearance()
+        }
+    }
+
+    /// Processes a `.keyDown` event while recording. Returns `nil` when consumed, or `event` to let Tab advance focus.
+    private func handleKeyEventWhileRecording(_ event: NSEvent) -> NSEvent? {
+        let code = UInt32(event.keyCode)
+        let cleanFlags = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        let carbonMods = HotkeyManager.carbonModifiers(from: cleanFlags)
+
+        if cleanFlags.isEmpty {
+            if Int(code) == kVK_Tab {
+                cancelRecording()
+                return event
+            }
+            if Int(code) == kVK_Escape {
+                cancelRecording()
+                return nil
+            }
+            if Int(code) == kVK_Delete || Int(code) == kVK_ForwardDelete {
+                liveModifierPreview = ""
+                removeRecordingEventMonitor()
+                onClearShortcut?()
+                return nil
+            }
+        }
+
+        // Per KeyboardShortcuts (`RecorderCocoa.swift`): standalone Shift without ⌃/⌥/⌘ is disallowed unless F1–F20
+        let hasPrimaryModifier = !cleanFlags.subtracting([.shift]).isEmpty
+        guard hasPrimaryModifier || HotkeyManager.isFunctionKey(code) else {
+            NSSound.beep()
+            return nil
+        }
+
+        let candidate = HotkeyBinding(keyCode: code, modifiers: carbonMods)
+        liveModifierPreview = ""
+        removeRecordingEventMonitor()
+        onRecordCandidate?(candidate)
+        return nil
+    }
+
+    private func cancelRecording() {
+        liveModifierPreview = ""
+        removeRecordingEventMonitor()
+        onCancelRecording?()
+        if let win = window, win.firstResponder === self {
+            win.makeFirstResponder(nil)
+        }
+    }
+
+    private func refreshVisualAppearance() {
+        if isRecordingState {
+            labelField.stringValue = liveModifierPreview.isEmpty ? "按下组合键…" : liveModifierPreview
+            labelField.textColor = KKTheme.accentNSColor
+        } else if let currentBinding, currentBinding.keyCode != UInt32.max {
+            labelField.stringValue = HotkeyManager.format(binding: currentBinding)
+            labelField.textColor = .labelColor
+        } else {
+            labelField.stringValue = "未设置"
+            labelField.textColor = .secondaryLabelColor
+        }
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isRecordingState {
+                layer?.backgroundColor = KKTheme.accentNSColor.withAlphaComponent(0.12).cgColor
+                layer?.borderColor = KKTheme.accentNSColor.cgColor
+            } else {
+                layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+                if hasErrorState {
+                    layer?.borderColor = NSColor.systemRed.withAlphaComponent(0.65).cgColor
+                } else if hasWarningState {
+                    layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.65).cgColor
+                } else {
+                    layer?.borderColor = NSColor.separatorColor.cgColor
+                }
+            }
+        }
     }
 }

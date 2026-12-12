@@ -9,8 +9,8 @@ import CryptoKit
 // MARK: - Models
 
 public enum WallpaperCategory: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    case explore
     case newest
+    case explore
     case vertical
     case bing
     case local
@@ -407,7 +407,7 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
     public let icon: String = "photo.on.rectangle.angled"
 
     @Published public private(set) var isRunning: Bool = false
-    @Published public var selectedCategory: WallpaperCategory = .explore
+    @Published public var selectedCategory: WallpaperCategory = .newest
     @Published public private(set) var items: [WallpaperItem] = []
     @Published public private(set) var isLoading: Bool = false
     @Published public private(set) var isLoadingMore: Bool = false
@@ -754,7 +754,13 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
     public func submitSearch(_ rawQuery: String) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         searchQuery = trimmed
-        let target: WallpaperCategory = (selectedCategory == .vertical) ? .vertical : .explore
+        let target: WallpaperCategory
+        switch selectedCategory {
+        case .newest, .explore, .vertical:
+            target = selectedCategory
+        case .bing, .local, .favorites:
+            target = .newest
+        }
         categoryItemsCache[target] = nil
         categoryNextCursor[target] = nil
         loadCategory(target, forceRefresh: true)

@@ -206,15 +206,25 @@ codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 echo "==> Build succeeded: $APP_BUNDLE"
 
 if [[ "$PACKAGE" -eq 1 ]]; then
-    APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/Resources/Info.plist" 2>/dev/null || echo '1.6.0')"
-    ZIP_NAME="kkTools-v${APP_VERSION}-arm64.zip"
-    ZIP_PATH="$BUILD_DIR/$ZIP_NAME"
-    rm -f "$ZIP_PATH"
-    echo "==> Packaging release archive: $ZIP_PATH..."
-    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-    ZIP_SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
-    ZIP_SIZE="$(stat -f%z "$ZIP_PATH")"
-    echo "==> Packaged $ZIP_NAME (size=${ZIP_SIZE} bytes, sha256=${ZIP_SHA256})"
+    APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/Resources/Info.plist" 2>/dev/null || echo '1.7.0')"
+    DMG_NAME="kkTools-v${APP_VERSION}-arm64.dmg"
+    DMG_PATH="$BUILD_DIR/$DMG_NAME"
+    DMG_STAGE="$BUILD_DIR/dmg-stage"
+    rm -rf "$DMG_STAGE" "$DMG_PATH"
+    mkdir -p "$DMG_STAGE"
+    ditto "$APP_BUNDLE" "$DMG_STAGE/kkTools.app"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    echo "==> Packaging release DMG: $DMG_PATH..."
+    hdiutil create -volname "kkTools" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+    rm -rf "$DMG_STAGE"
+    if [[ "$SIGN_ID" != "-" ]]; then
+        echo "==> Signing DMG with '$SIGN_ID'..."
+        codesign --force --sign "$SIGN_ID" --timestamp=none "$DMG_PATH"
+        codesign --verify --verbose=2 "$DMG_PATH"
+    fi
+    DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+    DMG_SIZE="$(stat -f%z "$DMG_PATH")"
+    echo "==> Packaged $DMG_NAME (size=${DMG_SIZE} bytes, sha256=${DMG_SHA256})"
 fi
 
 # 7. Optional Install to /Applications + FinderSync registration + clean relaunch

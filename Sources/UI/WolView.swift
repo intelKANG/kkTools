@@ -16,18 +16,17 @@ public struct WolView: View {
             if module.hasAnyWakingDevice {
                 Button("停止全部") {
                     module.cancelAllWakes()
-                    HUDToast.shared.show("已停止所有唤醒轮询", style: .info)
+                    HUDToast.shared.show("已停止所有唤醒等待", style: .info)
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
             }
 
-            if module.localNetworkBlocked || module.localNetworkStatus != .granted {
+            if !module.localNetworkBlocked && module.localNetworkStatus != .granted && module.localNetworkStatus != .denied {
                 Button("本地网络权限") {
                     module.triggerLocalNetworkPermissionPrompt(peerHost: module.devices.first?.hostIP)
                     module.openLocalNetworkSettings()
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
-                .help("请求本地网络授权并打开系统设置")
             }
 
             Button("检测在线") {
@@ -48,21 +47,12 @@ public struct WolView: View {
                 localNetworkPermissionBanner
             }
 
-            if let wakeBanner = module.lastWakeMessage, !wakeBanner.isEmpty {
-                lastWakeBanner(wakeBanner)
-            }
-
             if module.devices.isEmpty {
                 KKPlatter {
                     KKEmptyState(
                         icon: "power",
-                        title: "尚未添加局域网设备",
-                        detail: "添加 MAC 地址与广播 IP 即可远程唤醒局域网主机。",
-                        actionTitle: "添加设备"
-                    ) {
-                        editingDevice = nil
-                        showingEditor = true
-                    }
+                        title: "尚未添加局域网设备"
+                    )
                 }
             } else {
                 KKGroupedSection(padding: 0) {
@@ -75,6 +65,10 @@ public struct WolView: View {
                         }
                     }
                 }
+            }
+
+            if let wakeBanner = module.lastWakeMessage, !wakeBanner.isEmpty {
+                lastWakeBanner(wakeBanner)
             }
         }
         .onAppear {
@@ -143,20 +137,10 @@ public struct WolView: View {
                 .font(.system(size: 14, weight: .medium))
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(KKTheme.statusWarning)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("需要本地网络权限")
-                    .font(KKFont.bodyMedium)
-                    .foregroundStyle(KKTheme.textPrimary)
-                Text("发送局域网广播包需在系统设置 → 隐私与安全性 → 本地网络中允许 kkTools。")
-                    .font(KKFont.meta)
-                    .foregroundStyle(KKTheme.textSecondary)
-            }
+            Text("需在系统设置 → 本地网络中允许 kkTools")
+                .font(KKFont.body)
+                .foregroundStyle(KKTheme.textPrimary)
             Spacer(minLength: KKSpace.sm)
-            Button("请求权限") {
-                module.triggerLocalNetworkPermissionPrompt(peerHost: module.devices.first?.hostIP)
-                HUDToast.shared.show("已请求本地网络权限，若未弹窗请打开系统设置", style: .info)
-            }
-            .buttonStyle(KKSecondaryButtonStyle())
             Button("打开本地网络设置") {
                 module.openLocalNetworkSettings()
             }
@@ -230,7 +214,7 @@ public struct WolView: View {
             Text("MAC 地址")
                 .lineLimit(1)
                 .frame(width: 124, alignment: .leading)
-            Text("广播目标")
+            Text("广播地址")
                 .lineLimit(1)
                 .frame(width: 118, alignment: .leading)
             Text("状态")
@@ -360,7 +344,7 @@ public struct WolView: View {
         case .checking: return "检测中"
         case .waking:
             if let elapsed, elapsed > 0 {
-                return "唤醒 \(elapsed) s"
+                return "唤醒中 \(elapsed) s"
             }
             return "唤醒中…"
         case .unknown: return "未知"
@@ -405,13 +389,13 @@ private struct WolDeviceEditorSheet: View {
                         } else {
                             Image(systemName: "network")
                         }
-                        Text(isScanningARP ? "扫描中…" : "扫描")
+                        Text(isScanningARP ? "扫描中…" : "扫描局域网")
                             .lineLimit(1)
                     }
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
                 .disabled(isScanningARP)
-                .help("扫描局域网已发现设备")
+                .help("扫描局域网设备")
             }
 
             if hasScannedARP {
@@ -425,7 +409,7 @@ private struct WolDeviceEditorSheet: View {
                     if !macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                        let normalized = try? WakeOnLANModule.normalizeMACAddress(macAddress),
                        normalized != macAddress.trimmingCharacters(in: .whitespacesAndNewlines) {
-                        Text(verbatim: "将规范为 \(normalized)")
+                        Text(verbatim: "将自动格式化为 \(normalized)")
                             .font(KKFont.monoMetaNumeric)
                             .foregroundStyle(KKTheme.textTertiary)
                     }

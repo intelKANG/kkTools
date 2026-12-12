@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import CoreGraphics
 import CoreImage
+import QuartzCore
 import ScreenCaptureKit
 import Vision
 import Combine
@@ -391,7 +392,10 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
     private func launchOverlayNow(mode: CaptureOverlayMode) {
         let coordinator = CaptureOverlayCoordinator(
             mode: mode,
-            config: config
+            config: config,
+            onMosaicStyleChanged: { [weak self] style in
+                self?.updateConfig { $0.defaultMosaicStyle = style }
+            }
         ) { [weak self] outcome in
             guard let self else { return }
             self.handleOverlayOutcome(outcome)
@@ -992,7 +996,13 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
     }
 }
 
-// MARK: - Floating Always-on-Top Pin Window (Scroll Zoom + ⌘ Scroll Opacity)
+// MARK: - Floating Always-on-Top Pin Window (8-Way Edge/Corner Resize + Pinch/Scroll Zoom + Hover Close)
+
+private enum PinResizeEdge {
+    case topLeft, top, topRight
+    case left, right
+    case bottomLeft, bottom, bottomRight
+}
 
 @MainActor
 private final class PinWindowController: NSWindowController, NSWindowDelegate {
@@ -1037,7 +1047,8 @@ private final class PinWindowController: NSWindowController, NSWindowDelegate {
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = false
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
+        panel.acceptsMouseMovedEvents = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
@@ -1055,6 +1066,12 @@ private final class PinWindowController: NSWindowController, NSWindowDelegate {
 
         view.onZoom = { [weak self] delta in
             self?.adjustZoom(delta: delta)
+        }
+        view.onMagnify = { [weak self] magnification in
+            self?.adjustZoom(magnification: magnification)
+        }
+        view.onDragResize = { [weak self] edge, startFrame, dx, dy in
+            self?.applyDragResize(edge: edge, startFrame: startFrame, dx: dx, dy: dy)
         }
         view.onAdjustOpacityDelta = { [weak self] delta in
             guard let win = self?.window else { return }
@@ -1097,10 +1114,29 @@ private final class PinWindowController: NSWindowController, NSWindowDelegate {
         window?.makeFirstResponder(imageView)
     }
 
-    private func adjustZoom(delta: CGFloat) {
+    private func allowedScaleBounds(for screen: NSScreen?) -> (min: CGFloat, max: CGFloat) {
+        let baseW = max(1.0, baseSize.width)
+        let baseH = max(1.0, baseSize.height)
+        let targetMin = max(48.0 / baseW, 48.0 / baseH)
+        let minScale: CGFloat
+        if targetMin <= 0.85 {
+            minScale = targetMin
+        } else {
+            let maxDim = max(baseW, baseH)
+            let minDim = min(baseW, baseH)
+            minScale = min(1.0, max(48.0 / maxDim, 20.0 / minDim))
+        }
+
+        let screenSize = (screen ?? NSScreen.main)?.frame.size ?? CGSize(width: 1440, height: 900)
+        let screenLimitScale = min((screenSize.width * 1.5) / baseW, (screenSize.height * 1.5) / baseH)
+        let maxScale = max(6.0, screenLimitScale)
+        return (minScale, maxScale)
+    }
+
+    private func applyCenteredScale(_ targetScale: CGFloat) {
         guard let window else { return }
-        let minAllowedScale = min(0.5, max(24.0 / max(1.0, baseSize.width), 12.0 / max(1.0, baseSize.height)))
-        let next = min(4.0, max(minAllowedScale, zoomScale + delta))
+        let limits = allowedScaleBounds(for: window.screen)
+        let next = min(limits.max, max(limits.min, targetScale))
         guard abs(next - zoomScale) > 0.0005 else { return }
         zoomScale = next
 
@@ -1110,10 +1146,82 @@ private final class PinWindowController: NSWindowController, NSWindowDelegate {
         )
         let oldFrame = window.frame
         let newOrigin = CGPoint(
-            x: oldFrame.midX - newSize.width / 2,
-            y: oldFrame.midY - newSize.height / 2
+            x: round(oldFrame.midX - newSize.width / 2),
+            y: round(oldFrame.midY - newSize.height / 2)
         )
         window.setFrame(CGRect(origin: newOrigin, size: newSize), display: true, animate: false)
+    }
+
+    private func adjustZoom(delta: CGFloat) {
+        applyCenteredScale(zoomScale + delta)
+    }
+
+    private func adjustZoom(magnification: CGFloat) {
+        applyCenteredScale(zoomScale * (1.0 + magnification))
+    }
+
+    private func applyDragResize(edge: PinResizeEdge, startFrame: CGRect, dx: CGFloat, dy: CGFloat) {
+        guard let window else { return }
+        let baseW = max(1.0, baseSize.width)
+        let baseH = max(1.0, baseSize.height)
+        let startScale = startFrame.width / baseW
+
+        let rawScale: CGFloat
+        switch edge {
+        case .right:
+            rawScale = (startFrame.width + dx) / baseW
+        case .left:
+            rawScale = (startFrame.width - dx) / baseW
+        case .top:
+            rawScale = (startFrame.height + dy) / baseH
+        case .bottom:
+            rawScale = (startFrame.height - dy) / baseH
+        case .topRight:
+            let sw = (startFrame.width + dx) / baseW
+            let sh = (startFrame.height + dy) / baseH
+            rawScale = abs(sw - startScale) >= abs(sh - startScale) ? sw : sh
+        case .topLeft:
+            let sw = (startFrame.width - dx) / baseW
+            let sh = (startFrame.height + dy) / baseH
+            rawScale = abs(sw - startScale) >= abs(sh - startScale) ? sw : sh
+        case .bottomRight:
+            let sw = (startFrame.width + dx) / baseW
+            let sh = (startFrame.height - dy) / baseH
+            rawScale = abs(sw - startScale) >= abs(sh - startScale) ? sw : sh
+        case .bottomLeft:
+            let sw = (startFrame.width - dx) / baseW
+            let sh = (startFrame.height - dy) / baseH
+            rawScale = abs(sw - startScale) >= abs(sh - startScale) ? sw : sh
+        }
+
+        let limits = allowedScaleBounds(for: window.screen)
+        let clampedScale = min(limits.max, max(limits.min, rawScale))
+        zoomScale = clampedScale
+
+        let newW = max(16.0, round(baseW * clampedScale))
+        let newH = max(12.0, round(baseH * clampedScale))
+
+        let newX: CGFloat
+        switch edge {
+        case .left, .topLeft, .bottomLeft:
+            newX = startFrame.maxX - newW
+        case .right, .topRight, .bottomRight:
+            newX = startFrame.minX
+        case .top, .bottom:
+            newX = round(startFrame.midX - newW / 2)
+        }
+
+        let newY: CGFloat
+        switch edge {
+        case .bottom, .bottomLeft, .bottomRight:
+            newY = startFrame.maxY - newH
+        case .top, .topLeft, .topRight:
+            newY = startFrame.minY
+        case .left, .right:
+            newY = round(startFrame.midY - newH / 2)
+        }
+
+        window.setFrame(CGRect(x: newX, y: newY, width: newW, height: newH), display: true, animate: false)
     }
 
     private func copyPinnedImage() {
@@ -1132,6 +1240,7 @@ private final class PinWindowController: NSWindowController, NSWindowDelegate {
         isClosing = true
         let snap = snapshotForRestore()
         window?.orderOut(nil)
+        NSCursor.arrow.set()
         DispatchQueue.main.async {
             self.window?.delegate = nil
             self.window?.contentView = nil
@@ -1162,9 +1271,59 @@ private final class PinPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private final class PinCloseButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+private final class PinResizeCueView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let offsets: [CGFloat] = [4, 8, 12]
+        for offset in offsets {
+            let p1 = CGPoint(x: bounds.maxX - 2 - offset, y: 2)
+            let p2 = CGPoint(x: bounds.maxX - 2, y: 2 + offset)
+
+            let shadowPath = NSBezierPath()
+            shadowPath.move(to: p1)
+            shadowPath.line(to: p2)
+            shadowPath.lineWidth = 2.0
+            shadowPath.lineCapStyle = .round
+            NSColor.black.withAlphaComponent(0.22).setStroke()
+            shadowPath.stroke()
+
+            let lightPath = NSBezierPath()
+            lightPath.move(to: p1)
+            lightPath.line(to: p2)
+            lightPath.lineWidth = 1.0
+            lightPath.lineCapStyle = .round
+            NSColor.white.withAlphaComponent(0.55).setStroke()
+            lightPath.stroke()
+        }
+    }
+}
+
 private final class PinImageView: NSView {
+    private enum DragMode {
+        case none
+        case moving(startMouseScreen: CGPoint, startOrigin: CGPoint)
+        case resizing(edge: PinResizeEdge, startMouseScreen: CGPoint, startFrame: CGRect)
+    }
+
     private let nsImage: NSImage
+    private let closeButton: PinCloseButton
+    private let resizeCueView: PinResizeCueView
+    private var trackingArea: NSTrackingArea?
+    private var dragMode: DragMode = .none
+    private var isHoverVisible: Bool = false
+    private var isHoveringCloseButton: Bool = false
+
     var onZoom: ((CGFloat) -> Void)?
+    var onMagnify: ((CGFloat) -> Void)?
+    var onDragResize: ((PinResizeEdge, CGRect, CGFloat, CGFloat) -> Void)?
     var onAdjustOpacityDelta: ((CGFloat) -> Void)?
     var onCopy: (() -> Void)?
     var onClose: (() -> Void)?
@@ -1175,12 +1334,52 @@ private final class PinImageView: NSView {
 
     init(cgImage: CGImage, logicalSize: CGSize) {
         self.nsImage = NSImage(cgImage: cgImage, size: logicalSize)
-        super.init(frame: .zero)
+
+        let btn = PinCloseButton(frame: NSRect(
+            x: logicalSize.width - 8 - 24,
+            y: logicalSize.height - 8 - 24,
+            width: 24,
+            height: 24
+        ))
+        btn.title = ""
+        btn.isBordered = false
+        btn.bezelStyle = .recessed
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+        btn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭贴图")?.withSymbolConfiguration(symCfg)
+        btn.imagePosition = .imageOnly
+        btn.contentTintColor = .white
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 12
+        btn.layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.72).cgColor
+        btn.layer?.borderWidth = 0.75
+        btn.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+        btn.autoresizingMask = [.minXMargin, .minYMargin]
+        btn.alphaValue = 0.0
+        btn.toolTip = "关闭贴图 (ESC / 双击)"
+        self.closeButton = btn
+
+        let cue = PinResizeCueView(frame: NSRect(
+            x: logicalSize.width - 16 - 3,
+            y: 3,
+            width: 16,
+            height: 16
+        ))
+        cue.wantsLayer = true
+        cue.autoresizingMask = [.minXMargin, .maxYMargin]
+        cue.alphaValue = 0.0
+        self.resizeCueView = cue
+
+        super.init(frame: NSRect(origin: .zero, size: logicalSize))
         wantsLayer = true
         layer?.cornerRadius = 6
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         layer?.borderColor = NSColor.black.withAlphaComponent(0.22).cgColor
+
+        btn.target = self
+        btn.action = #selector(handleClose)
+        addSubview(cue)
+        addSubview(btn)
     }
 
     @available(*, unavailable)
@@ -1189,19 +1388,201 @@ private final class PinImageView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let ta = trackingArea {
+            removeTrackingArea(ta)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.current?.imageInterpolation = .high
         nsImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1.0)
     }
 
+    private func hitTestResizeEdge(at pt: CGPoint) -> PinResizeEdge? {
+        if closeButton.frame.insetBy(dx: -2, dy: -2).contains(pt) {
+            return nil
+        }
+
+        let cornerHit: CGFloat = 12.0
+        let edgeHit: CGFloat = 8.0
+        let nearLeft = pt.x <= cornerHit
+        let nearRight = pt.x >= bounds.width - cornerHit
+        let nearBottom = pt.y <= cornerHit
+        let nearTop = pt.y >= bounds.height - cornerHit
+
+        if nearLeft && nearTop { return .topLeft }
+        if nearRight && nearTop { return .topRight }
+        if nearLeft && nearBottom { return .bottomLeft }
+        if nearRight && nearBottom { return .bottomRight }
+
+        if pt.x <= edgeHit { return .left }
+        if pt.x >= bounds.width - edgeHit { return .right }
+        if pt.y <= edgeHit { return .bottom }
+        if pt.y >= bounds.height - edgeHit { return .top }
+        return nil
+    }
+
+    private func cursor(for edge: PinResizeEdge) -> NSCursor {
+        switch edge {
+        case .left, .right:
+            return .resizeLeftRight
+        case .top, .bottom:
+            return .resizeUpDown
+        case .topLeft:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .topLeft, directions: .all)
+            }
+            return .crosshair
+        case .topRight:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .topRight, directions: .all)
+            }
+            return .crosshair
+        case .bottomLeft:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomLeft, directions: .all)
+            }
+            return .crosshair
+        case .bottomRight:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomRight, directions: .all)
+            }
+            return .crosshair
+        }
+    }
+
+    private func cursorForPoint(_ pt: CGPoint) -> NSCursor {
+        switch dragMode {
+        case .resizing(let edge, _, _):
+            return cursor(for: edge)
+        case .moving:
+            return .closedHand
+        case .none:
+            break
+        }
+        if closeButton.frame.contains(pt) {
+            return .pointingHand
+        }
+        if let edge = hitTestResizeEdge(at: pt) {
+            return cursor(for: edge)
+        }
+        return .openHand
+    }
+
+    private func updateCursor(at pt: CGPoint) {
+        cursorForPoint(pt).set()
+    }
+
+    private func setHoverOverlayVisible(_ visible: Bool) {
+        guard isHoverVisible != visible else { return }
+        isHoverVisible = visible
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            closeButton.animator().alphaValue = visible ? 1.0 : 0.0
+            resizeCueView.animator().alphaValue = visible ? 1.0 : 0.0
+        }
+    }
+
+    private func setCloseButtonHovered(_ hovered: Bool) {
+        guard isHoveringCloseButton != hovered else { return }
+        isHoveringCloseButton = hovered
+        closeButton.layer?.backgroundColor = hovered
+            ? NSColor(srgbRed: 0.90, green: 0.24, blue: 0.24, alpha: 0.92).cgColor
+            : NSColor(white: 0.08, alpha: 0.72).cgColor
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        setHoverOverlayVisible(true)
+        setCloseButtonHovered(closeButton.frame.contains(pt))
+        updateCursor(at: pt)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        setHoverOverlayVisible(true)
+        setCloseButtonHovered(closeButton.frame.contains(pt))
+        updateCursor(at: pt)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if case .none = dragMode {
+            setHoverOverlayVisible(false)
+            setCloseButtonHovered(false)
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        updateCursor(at: pt)
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeKey()
         window?.makeFirstResponder(self)
+        let pt = convert(event.locationInWindow, from: nil)
         if event.clickCount == 2 {
             onClose?()
             return
         }
-        super.mouseDown(with: event)
+        guard let win = window else { return }
+        if let edge = hitTestResizeEdge(at: pt) {
+            dragMode = .resizing(edge: edge, startMouseScreen: NSEvent.mouseLocation, startFrame: win.frame)
+            updateCursor(at: pt)
+            return
+        }
+        dragMode = .moving(startMouseScreen: NSEvent.mouseLocation, startOrigin: win.frame.origin)
+        updateCursor(at: pt)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let currentScreen = NSEvent.mouseLocation
+        switch dragMode {
+        case .resizing(let edge, let startMouse, let startFrame):
+            let dx = currentScreen.x - startMouse.x
+            let dy = currentScreen.y - startMouse.y
+            onDragResize?(edge, startFrame, dx, dy)
+        case .moving(let startMouse, let startOrigin):
+            let dx = currentScreen.x - startMouse.x
+            let dy = currentScreen.y - startMouse.y
+            window?.setFrameOrigin(CGPoint(
+                x: round(startOrigin.x + dx),
+                y: round(startOrigin.y + dy)
+            ))
+        case .none:
+            break
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragMode = .none
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            setHoverOverlayVisible(true)
+            setCloseButtonHovered(closeButton.frame.contains(pt))
+            updateCursor(at: pt)
+        } else {
+            setHoverOverlayVisible(false)
+            setCloseButtonHovered(false)
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard abs(event.magnification) > 0.0005 else { return }
+        onMagnify?(event.magnification)
     }
 
     override func scrollWheel(with event: NSEvent) {

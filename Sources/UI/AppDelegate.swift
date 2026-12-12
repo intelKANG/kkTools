@@ -114,7 +114,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 dashboard?.open(section: section)
             },
             onOpenMenuBarSettings: { [weak dashboard] in
-                dashboard?.open(section: .settings, settingsTab: .menuBar)
+                dashboard?.open(section: .menubarHider)
             },
             onToggleClipboardPanel: { [weak clipPanel] in
                 clipPanel?.toggle()
@@ -128,10 +128,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Optional CLI launch flags for testing or direct panel/dashboard opening
         let args = CommandLine.arguments
         if args.contains("--open-dashboard") {
-            let requestedSection = parseRequestedSection(from: args)
-            let requestedSettingsTab = parseRequestedSettingsTab(from: args)
+            let route = parseRequestedRoute(from: args)
             DispatchQueue.main.async {
-                dashboard.open(section: requestedSection, settingsTab: requestedSettingsTab)
+                dashboard.open(
+                    section: route.section,
+                    settingsTab: route.settingsTab,
+                    quickShortcutsTab: route.quickShortcutsTab
+                )
             }
         }
         if args.contains("--open-clipboard") {
@@ -182,9 +185,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let tabName = comps?.queryItems?.first(where: { $0.name == "tab" })?.value
             let subtabName = comps?.queryItems?.first(where: { $0.name == "subtab" })?.value
-            let section = tabName.flatMap { DashboardSection(rawValue: $0.lowercased()) }
-            let settingsTab = parseSettingsTab(subtabName)
-            dashboardController?.open(section: section, settingsTab: settingsTab)
+            let route = resolveNavigationRoute(tabRaw: tabName, subtabRaw: subtabName)
+            dashboardController?.open(
+                section: route.section,
+                settingsTab: route.settingsTab,
+                quickShortcutsTab: route.quickShortcutsTab
+            )
             return
         }
 
@@ -368,31 +374,73 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         sigintSource = intSource
     }
 
-    private func parseRequestedSection(from args: [String]) -> DashboardSection? {
-        guard let idx = args.firstIndex(of: "--tab"), args.indices.contains(idx + 1) else {
-            return nil
-        }
-        return DashboardSection(rawValue: args[idx + 1].lowercased())
+    private struct NavigationRoute {
+        var section: DashboardSection?
+        var settingsTab: SettingsView.Tab?
+        var quickShortcutsTab: QuickShortcutsView.ModeTab?
     }
 
-    private func parseRequestedSettingsTab(from args: [String]) -> SettingsView.Tab? {
-        guard let idx = args.firstIndex(of: "--subtab"), args.indices.contains(idx + 1) else {
-            return nil
-        }
-        return parseSettingsTab(args[idx + 1])
+    private func parseRequestedRoute(from args: [String]) -> NavigationRoute {
+        let tabRaw: String? = {
+            guard let idx = args.firstIndex(of: "--tab"), args.indices.contains(idx + 1) else {
+                return nil
+            }
+            return args[idx + 1]
+        }()
+        let subtabRaw: String? = {
+            guard let idx = args.firstIndex(of: "--subtab"), args.indices.contains(idx + 1) else {
+                return nil
+            }
+            return args[idx + 1]
+        }()
+        return resolveNavigationRoute(tabRaw: tabRaw, subtabRaw: subtabRaw)
     }
 
-    private func parseSettingsTab(_ raw: String?) -> SettingsView.Tab? {
-        guard let key = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !key.isEmpty else {
-            return nil
+    private func resolveNavigationRoute(tabRaw: String?, subtabRaw: String?) -> NavigationRoute {
+        let normalizedTab = tabRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedSubtab = subtabRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var route = NavigationRoute(
+            section: normalizedTab.flatMap { DashboardSection(rawValue: $0) },
+            settingsTab: nil,
+            quickShortcutsTab: nil
+        )
+
+        if let subtab = normalizedSubtab, !subtab.isEmpty {
+            switch subtab {
+            case "mcp", "ai_mcp":
+                route.section = .aiMCP
+                route.settingsTab = nil
+                route.quickShortcutsTab = nil
+            case "menubar", "menubar_hider":
+                route.section = .menubarHider
+                route.settingsTab = nil
+                route.quickShortcutsTab = nil
+            case "hotkeys", "global_hotkeys":
+                route.section = .quickShortcuts
+                route.settingsTab = nil
+                route.quickShortcutsTab = .globalHotkeys
+            case "direct":
+                if route.section == nil || route.section == .quickShortcuts {
+                    route.section = .quickShortcuts
+                    route.quickShortcutsTab = .direct
+                }
+            case "leader":
+                if route.section == nil || route.section == .quickShortcuts {
+                    route.section = .quickShortcuts
+                    route.quickShortcutsTab = .leader
+                }
+            case "permissions":
+                if route.section == nil { route.section = .settings }
+                route.settingsTab = .permissions
+            case "general":
+                if route.section == nil { route.section = .settings }
+                route.settingsTab = .general
+            default:
+                break
+            }
         }
-        switch key {
-        case "menubar": return .menuBar
-        case "hotkeys": return .hotkeys
-        case "mcp": return .mcp
-        case "permissions": return .permissions
-        case "general": return .general
-        default: return nil
-        }
+
+        return route
     }
 }

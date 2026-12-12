@@ -29,17 +29,6 @@ public struct FinderTemplatesView: View {
                 showingBlankTemplateSheet = true
             }
             .buttonStyle(KKPrimaryButtonStyle())
-
-            KKHelpPopoverButton(
-                title: "访达右键菜单",
-                tips: [
-                    "在文件夹空白处右键可新建文件、打开终端、复制路径或切换隐藏文件。",
-                    "选中文件夹或文件右键可直接用终端或编辑器打开，并复制路径或文件名。",
-                    "将任意文件放入模板目录即可出现在访达新建菜单中。"
-                ],
-                helpText: "查看使用说明",
-                width: 310
-            )
         } content: {
             KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
             extensionStatusCard
@@ -85,56 +74,47 @@ public struct FinderTemplatesView: View {
 
         return KKPlatter(padding: KKSpace.md) {
             HStack(alignment: .center, spacing: KKSpace.md) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: KKSpace.sm) {
-                        Text("访达扩展")
-                            .font(KKFont.section)
-                            .foregroundStyle(KKTheme.textPrimary)
-                        KKStateBadge(badgeTitle, tone: badgeTone, showDot: true)
-                    }
-                    if !liveConnected {
-                        Text("需在系统设置中启用并连接访达扩展")
-                            .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textSecondary)
-                    }
+                HStack(spacing: KKSpace.sm) {
+                    Text("访达扩展")
+                        .font(KKFont.section)
+                        .foregroundStyle(KKTheme.textPrimary)
+                    KKStateBadge(badgeTitle, tone: badgeTone, showDot: true)
                 }
 
                 Spacer(minLength: KKSpace.sm)
 
-                KKGlassControlGroup(spacing: KKSpace.xs) {
-                    HStack(spacing: KKSpace.xs) {
-                        if !liveConnected {
-                            Button(isEnablingExtension ? "连接中…" : (permissions.finderExtensionEnabled ? "重连扩展" : "启用扩展")) {
-                                isEnablingExtension = true
-                                Task {
-                                    _ = await permissions.enableFinderExtension()
-                                    let connected = await module.reconnectFinderExtension()
-                                    permissions.refreshAll()
-                                    isEnablingExtension = false
-                                    HUDToast.shared.show(
-                                        connected ? "访达扩展已连接" : "请在系统设置 → 扩展中勾选 kkTools 访达扩展",
-                                        style: connected ? .success : .warning
-                                    )
-                                    if !connected {
-                                        permissions.openSystemSettings(.extensions)
-                                    }
+                HStack(spacing: KKSpace.xs) {
+                    if !liveConnected {
+                        Button(isEnablingExtension ? "连接中…" : (permissions.finderExtensionEnabled ? "重连扩展" : "启用扩展")) {
+                            isEnablingExtension = true
+                            Task {
+                                _ = await permissions.enableFinderExtension()
+                                let connected = await module.reconnectFinderExtension()
+                                permissions.refreshAll()
+                                isEnablingExtension = false
+                                HUDToast.shared.show(
+                                    connected ? "访达扩展已连接" : "请在系统设置 → 扩展中勾选 kkTools 访达扩展",
+                                    style: connected ? .success : .warning
+                                )
+                                if !connected {
+                                    permissions.openSystemSettings(.extensions)
                                 }
                             }
-                            .buttonStyle(KKPrimaryButtonStyle())
-                            .disabled(isEnablingExtension)
                         }
-
+                        .buttonStyle(KKPrimaryButtonStyle())
+                        .disabled(isEnablingExtension)
+                    } else {
                         Button("扩展设置") {
                             permissions.openSystemSettings(.extensions)
                         }
                         .buttonStyle(KKSecondaryButtonStyle())
-
-                        Button("刷新") {
-                            permissions.refreshAll()
-                            module.refreshFinderConnectionStatus()
-                        }
-                        .buttonStyle(KKSecondaryButtonStyle())
                     }
+
+                    Button("刷新") {
+                        permissions.refreshAll()
+                        module.refreshFinderConnectionStatus()
+                    }
+                    .buttonStyle(KKSecondaryButtonStyle())
                 }
             }
         }
@@ -146,12 +126,12 @@ public struct FinderTemplatesView: View {
         KKGroupedSection("右键菜单") {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: KKSpace.md) {
-                    Text("快捷动作展示层级")
+                    Text("右键菜单显示方式")
                         .font(KKFont.bodyMedium)
                         .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
                     Picker("", selection: $module.menuPreferences.quickActionsInSubmenu) {
-                        Text("顶层直出").tag(false)
+                        Text("直接显示").tag(false)
                         Text("收进子菜单").tag(true)
                     }
                     .pickerStyle(.segmented)
@@ -198,7 +178,7 @@ public struct FinderTemplatesView: View {
                     )
                     actionToggleRow(
                         icon: "externaldrive",
-                        title: "外接磁盘 (/Volumes)",
+                        title: "在外接硬盘中生效",
                         isOn: $module.menuPreferences.showOnExternalVolumes
                     )
                 }
@@ -207,14 +187,9 @@ public struct FinderTemplatesView: View {
                 KKHairlineDivider()
 
                 HStack(spacing: KKSpace.md) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("中文默认文件名")
-                            .font(KKFont.body)
-                            .foregroundStyle(KKTheme.textPrimary)
-                        Text("关闭后使用 Untitled 命名")
-                            .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textSecondary)
-                    }
+                    Text("新建文件默认使用中文名")
+                        .font(KKFont.body)
+                        .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
                     Toggle("", isOn: $module.menuPreferences.useLocalizedDefaultFilename)
                         .labelsHidden()
@@ -298,7 +273,7 @@ public struct FinderTemplatesView: View {
                             .foregroundStyle(KKTheme.textTertiary)
                             .frame(width: 72, alignment: .trailing)
 
-                        Button("在访达显示") {
+                        Button("在访达中显示") {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tpl.path)])
                         }
                         .buttonStyle(KKSecondaryButtonStyle())
@@ -313,11 +288,12 @@ public struct FinderTemplatesView: View {
                                 }
                             } label: {
                                 Image(systemName: "trash")
-                                    .font(.system(size: 12))
-                                    .frame(width: 24, height: 24)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(KKTheme.textSecondary)
+                                    .frame(width: 14, height: 14)
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(KKTheme.textSecondary)
+                            .buttonStyle(KKIconGlassButtonStyle())
+                            .controlSize(.small)
                             .help("删除自定义模板")
                             .accessibilityLabel("删除自定义模板 \(tpl.name)")
                         }
@@ -383,7 +359,7 @@ public struct FinderTemplatesView: View {
                 KKHairlineDivider()
 
                 HStack(spacing: KKSpace.sm) {
-                    Text("快速新建快捷键")
+                    Text("新建文件快捷键")
                         .font(KKFont.body)
                         .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
@@ -392,7 +368,7 @@ public struct FinderTemplatesView: View {
                     } else {
                         KKStateBadge("未设置", tone: .neutral)
                     }
-                    Button("测试") {
+                    Button("立即新建") {
                         module.showQuickNewFilePicker()
                     }
                     .buttonStyle(KKSecondaryButtonStyle())
@@ -470,25 +446,23 @@ private struct NewBlankTemplateSheet: View {
 
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("快捷预设")
+                    Text("常用类型")
                         .font(KKFont.metaMedium)
                         .foregroundStyle(KKTheme.textSecondary)
-                    KKGlassControlGroup(spacing: KKSpace.xs) {
-                        HStack(spacing: KKSpace.xs) {
-                            ForEach(starters) { starter in
-                                Button(starter.label) {
-                                    filename = starter.sampleFilename
-                                    content = starter.starterContent
-                                    errorMessage = nil
-                                }
-                                .buttonStyle(
-                                    KKGlassCapsuleButtonStyle(
-                                        isSelected: filename == starter.sampleFilename,
-                                        horizontalPadding: 10,
-                                        verticalPadding: 4
-                                    )
-                                )
+                    HStack(spacing: KKSpace.xs) {
+                        ForEach(starters) { starter in
+                            Button(starter.label) {
+                                filename = starter.sampleFilename
+                                content = starter.starterContent
+                                errorMessage = nil
                             }
+                            .buttonStyle(
+                                KKGlassCapsuleButtonStyle(
+                                    isSelected: filename == starter.sampleFilename,
+                                    horizontalPadding: 10,
+                                    verticalPadding: 4
+                                )
+                            )
                         }
                     }
                 }

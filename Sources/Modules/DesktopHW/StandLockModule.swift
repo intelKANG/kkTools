@@ -7,7 +7,115 @@ import CoreAudio
 import CoreMediaIO
 import EventKit
 
-// MARK: - StandLock Presets, Enforcement & Exercise Models
+// MARK: - StandLock Work Mode, Pomodoro & Presets Models
+
+public enum StandLockWorkMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case standLock = "standlock"
+    case pomodoro = "pomodoro"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .standLock: return "久坐提醒"
+        case .pomodoro: return "番茄钟"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .standLock: return "figure.stand"
+        case .pomodoro: return "timer"
+        }
+    }
+}
+
+public enum PomodoroPhase: String, CaseIterable, Codable, Equatable, Sendable {
+    case focus
+    case shortBreak
+    case longBreak
+
+    public var title: String {
+        switch self {
+        case .focus: return "专注中"
+        case .shortBreak: return "短休息"
+        case .longBreak: return "长休息"
+        }
+    }
+
+    public var shortMenuBarPrefix: String {
+        switch self {
+        case .focus: return "专注"
+        case .shortBreak: return "短休"
+        case .longBreak: return "长休"
+        }
+    }
+}
+
+public enum PomodoroRunState: String, Codable, Equatable, Sendable {
+    case idle
+    case running
+    case paused
+    case awaitingNextPhase
+}
+
+public enum PomodoroPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case classic25
+    case deep50
+    case sprint15
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .classic25: return "经典番茄"
+        case .deep50: return "深度番茄"
+        case .sprint15: return "短专注"
+        }
+    }
+
+    public var shortTitle: String { title }
+
+    public var detail: String {
+        switch self {
+        case .classic25: return "25/5/15 分钟 · 4 轮"
+        case .deep50: return "50/10/20 分钟 · 3 轮"
+        case .sprint15: return "15/3/10 分钟 · 4 轮"
+        }
+    }
+
+    public var focusMinutes: Int {
+        switch self {
+        case .classic25: return 25
+        case .deep50: return 50
+        case .sprint15: return 15
+        }
+    }
+
+    public var shortBreakMinutes: Int {
+        switch self {
+        case .classic25: return 5
+        case .deep50: return 10
+        case .sprint15: return 3
+        }
+    }
+
+    public var longBreakMinutes: Int {
+        switch self {
+        case .classic25: return 15
+        case .deep50: return 20
+        case .sprint15: return 10
+        }
+    }
+
+    public var roundsBeforeLongBreak: Int {
+        switch self {
+        case .classic25: return 4
+        case .deep50: return 3
+        case .sprint15: return 4
+        }
+    }
+}
 
 public enum StandLockPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case eyeCare202020 = "eye_care_20_20_20"
@@ -19,7 +127,7 @@ public enum StandLockPreset: String, CaseIterable, Identifiable, Codable, Sendab
     public var title: String {
         switch self {
         case .eyeCare202020: return "20-20-20 护眼"
-        case .pomodoro45: return "经典番茄起身"
+        case .pomodoro45: return "45 分钟起身"
         case .deepWork60: return "深度工作"
         }
     }
@@ -83,11 +191,11 @@ public enum StandLockEnforcementMode: String, CaseIterable, Identifiable, Codabl
     public var summary: String {
         switch self {
         case .gentle:
-            return "一键点击「跳过本次」或按 ESC 即可结束休息。"
+            return "点击「跳过本次」或按 ESC 即可结束休息。"
         case .confirm:
-            return "需手动输入长确认语（禁止粘贴）或持续长按跳过按钮 10 秒才能跳过。"
+            return "需手动输入确认语（禁止粘贴）或长按按钮 10 秒才能跳过。"
         case .strict:
-            return "倒计时结束前禁用常规退出，防止习惯性忽略（紧急退出：⌘⌥⇧ESC）。"
+            return "倒计时结束前无法常规跳过，防止习惯性忽略（紧急退出：⌘⌥⇧ESC）。"
         }
     }
 }
@@ -315,7 +423,18 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
     public var playChimeSound: Bool
     public var showExerciseGuide: Bool
     public var customBreakMessage: String
+    public var workMode: StandLockWorkMode
+    public var pomodoroFocusMinutes: Int
+    public var pomodoroShortBreakMinutes: Int
+    public var pomodoroLongBreakMinutes: Int
+    public var pomodoroRoundsBeforeLongBreak: Int
+    public var pomodoroAutoStartBreaks: Bool
+    public var pomodoroAutoStartNextFocus: Bool
+    public var pomodoroUseBreakOverlay: Bool
+    public var pomodoroTaskLabel: String
+    public var pomodoroPreferencesVersion: Int
 
+    public static let currentPomodoroPreferencesVersion = 2
     public static let legacyShortConfirmationPhrase = "我是认真的"
     public static let defaultConfirmationPhrase = "我确认现在有紧急事项必须立即处理稍后会补足休息"
     public static let minimumConfirmationPhraseLength = 12
@@ -355,7 +474,17 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
         scheduleEndMinute: Int = 0,
         playChimeSound: Bool = true,
         showExerciseGuide: Bool = true,
-        customBreakMessage: String = "起身活动一下，让眼睛和肩颈放松片刻"
+        customBreakMessage: String = "起身活动一下，让眼睛和肩颈放松片刻",
+        workMode: StandLockWorkMode = .standLock,
+        pomodoroFocusMinutes: Int = 25,
+        pomodoroShortBreakMinutes: Int = 5,
+        pomodoroLongBreakMinutes: Int = 15,
+        pomodoroRoundsBeforeLongBreak: Int = 4,
+        pomodoroAutoStartBreaks: Bool = true,
+        pomodoroAutoStartNextFocus: Bool = false,
+        pomodoroUseBreakOverlay: Bool = true,
+        pomodoroTaskLabel: String = "",
+        pomodoroPreferencesVersion: Int = StandLockConfig.currentPomodoroPreferencesVersion
     ) {
         self.workIntervalMinutes = Self.clampWorkMinutes(workIntervalMinutes)
         self.breakDurationSeconds = Self.clampBreakSeconds(breakDurationSeconds)
@@ -375,6 +504,16 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
         self.playChimeSound = playChimeSound
         self.showExerciseGuide = showExerciseGuide
         self.customBreakMessage = customBreakMessage
+        self.workMode = workMode
+        self.pomodoroFocusMinutes = Self.clampPomodoroFocusMinutes(pomodoroFocusMinutes)
+        self.pomodoroShortBreakMinutes = Self.clampPomodoroShortBreakMinutes(pomodoroShortBreakMinutes)
+        self.pomodoroLongBreakMinutes = Self.clampPomodoroLongBreakMinutes(pomodoroLongBreakMinutes)
+        self.pomodoroRoundsBeforeLongBreak = Self.clampPomodoroRoundsBeforeLongBreak(pomodoroRoundsBeforeLongBreak)
+        self.pomodoroAutoStartBreaks = pomodoroAutoStartBreaks
+        self.pomodoroAutoStartNextFocus = pomodoroAutoStartNextFocus
+        self.pomodoroUseBreakOverlay = pomodoroUseBreakOverlay
+        self.pomodoroTaskLabel = pomodoroTaskLabel
+        self.pomodoroPreferencesVersion = pomodoroPreferencesVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -399,6 +538,31 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
         self.playChimeSound = try c.decodeIfPresent(Bool.self, forKey: .playChimeSound) ?? def.playChimeSound
         self.showExerciseGuide = try c.decodeIfPresent(Bool.self, forKey: .showExerciseGuide) ?? def.showExerciseGuide
         self.customBreakMessage = try c.decodeIfPresent(String.self, forKey: .customBreakMessage) ?? def.customBreakMessage
+        self.workMode = try c.decodeIfPresent(StandLockWorkMode.self, forKey: .workMode) ?? def.workMode
+        self.pomodoroFocusMinutes = Self.clampPomodoroFocusMinutes(
+            try c.decodeIfPresent(Int.self, forKey: .pomodoroFocusMinutes) ?? def.pomodoroFocusMinutes
+        )
+        self.pomodoroShortBreakMinutes = Self.clampPomodoroShortBreakMinutes(
+            try c.decodeIfPresent(Int.self, forKey: .pomodoroShortBreakMinutes) ?? def.pomodoroShortBreakMinutes
+        )
+        self.pomodoroLongBreakMinutes = Self.clampPomodoroLongBreakMinutes(
+            try c.decodeIfPresent(Int.self, forKey: .pomodoroLongBreakMinutes) ?? def.pomodoroLongBreakMinutes
+        )
+        self.pomodoroRoundsBeforeLongBreak = Self.clampPomodoroRoundsBeforeLongBreak(
+            try c.decodeIfPresent(Int.self, forKey: .pomodoroRoundsBeforeLongBreak) ?? def.pomodoroRoundsBeforeLongBreak
+        )
+        let decodedPrefVersion = try c.decodeIfPresent(Int.self, forKey: .pomodoroPreferencesVersion) ?? 1
+        if decodedPrefVersion < Self.currentPomodoroPreferencesVersion {
+            self.pomodoroAutoStartBreaks = true
+            self.pomodoroUseBreakOverlay = true
+            self.pomodoroPreferencesVersion = Self.currentPomodoroPreferencesVersion
+        } else {
+            self.pomodoroAutoStartBreaks = try c.decodeIfPresent(Bool.self, forKey: .pomodoroAutoStartBreaks) ?? def.pomodoroAutoStartBreaks
+            self.pomodoroUseBreakOverlay = try c.decodeIfPresent(Bool.self, forKey: .pomodoroUseBreakOverlay) ?? def.pomodoroUseBreakOverlay
+            self.pomodoroPreferencesVersion = decodedPrefVersion
+        }
+        self.pomodoroAutoStartNextFocus = try c.decodeIfPresent(Bool.self, forKey: .pomodoroAutoStartNextFocus) ?? def.pomodoroAutoStartNextFocus
+        self.pomodoroTaskLabel = try c.decodeIfPresent(String.self, forKey: .pomodoroTaskLabel) ?? def.pomodoroTaskLabel
     }
 
     public var workIntervalSeconds: Int {
@@ -408,6 +572,26 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
     public var matchingPreset: StandLockPreset? {
         StandLockPreset.allCases.first {
             $0.workIntervalMinutes == workIntervalMinutes && $0.breakDurationSeconds == breakDurationSeconds
+        }
+    }
+
+    public var matchingPomodoroPreset: PomodoroPreset? {
+        PomodoroPreset.allCases.first {
+            $0.focusMinutes == pomodoroFocusMinutes
+                && $0.shortBreakMinutes == pomodoroShortBreakMinutes
+                && $0.longBreakMinutes == pomodoroLongBreakMinutes
+                && $0.roundsBeforeLongBreak == pomodoroRoundsBeforeLongBreak
+        }
+    }
+
+    public func pomodoroDurationSeconds(for phase: PomodoroPhase) -> Int {
+        switch phase {
+        case .focus:
+            return Self.clampPomodoroFocusMinutes(pomodoroFocusMinutes) * 60
+        case .shortBreak:
+            return Self.clampPomodoroShortBreakMinutes(pomodoroShortBreakMinutes) * 60
+        case .longBreak:
+            return Self.clampPomodoroLongBreakMinutes(pomodoroLongBreakMinutes) * 60
         }
     }
 
@@ -444,6 +628,10 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
         if trimmedPhrase.isEmpty || trimmedPhrase == Self.legacyShortConfirmationPhrase {
             confirmationPhrase = Self.defaultConfirmationPhrase
         }
+        pomodoroFocusMinutes = Self.clampPomodoroFocusMinutes(pomodoroFocusMinutes)
+        pomodoroShortBreakMinutes = Self.clampPomodoroShortBreakMinutes(pomodoroShortBreakMinutes)
+        pomodoroLongBreakMinutes = Self.clampPomodoroLongBreakMinutes(pomodoroLongBreakMinutes)
+        pomodoroRoundsBeforeLongBreak = Self.clampPomodoroRoundsBeforeLongBreak(pomodoroRoundsBeforeLongBreak)
     }
 
     public static func clampWorkMinutes(_ value: Int) -> Int {
@@ -452,6 +640,22 @@ public struct StandLockConfig: Codable, Equatable, Sendable {
 
     public static func clampBreakSeconds(_ value: Int) -> Int {
         max(15, min(900, value))
+    }
+
+    public static func clampPomodoroFocusMinutes(_ value: Int) -> Int {
+        max(5, min(120, value))
+    }
+
+    public static func clampPomodoroShortBreakMinutes(_ value: Int) -> Int {
+        max(1, min(30, value))
+    }
+
+    public static func clampPomodoroLongBreakMinutes(_ value: Int) -> Int {
+        max(5, min(60, value))
+    }
+
+    public static func clampPomodoroRoundsBeforeLongBreak(_ value: Int) -> Int {
+        max(2, min(8, value))
     }
 }
 
@@ -465,6 +669,9 @@ public struct StandLockStats: Codable, Equatable, Sendable {
     public var totalCompleted: Int
     public var totalBreakSeconds: Int
     public var lastCompletedDayKey: String?
+    public var todayPomodoros: Int
+    public var todayFocusSeconds: Int
+    public var totalPomodoros: Int
 
     public init(
         dayKey: String = StandLockStats.todayKey(),
@@ -475,7 +682,10 @@ public struct StandLockStats: Codable, Equatable, Sendable {
         consecutiveCompleted: Int = 0,
         totalCompleted: Int = 0,
         totalBreakSeconds: Int = 0,
-        lastCompletedDayKey: String? = nil
+        lastCompletedDayKey: String? = nil,
+        todayPomodoros: Int = 0,
+        todayFocusSeconds: Int = 0,
+        totalPomodoros: Int = 0
     ) {
         self.dayKey = dayKey
         self.todayCompleted = max(0, todayCompleted)
@@ -486,6 +696,9 @@ public struct StandLockStats: Codable, Equatable, Sendable {
         self.totalCompleted = max(0, totalCompleted)
         self.totalBreakSeconds = max(0, totalBreakSeconds)
         self.lastCompletedDayKey = lastCompletedDayKey
+        self.todayPomodoros = max(0, todayPomodoros)
+        self.todayFocusSeconds = max(0, todayFocusSeconds)
+        self.totalPomodoros = max(0, totalPomodoros)
     }
 
     public init(from decoder: Decoder) throws {
@@ -500,6 +713,9 @@ public struct StandLockStats: Codable, Equatable, Sendable {
         self.totalCompleted = max(0, try c.decodeIfPresent(Int.self, forKey: .totalCompleted) ?? 0)
         self.totalBreakSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .totalBreakSeconds) ?? 0)
         self.lastCompletedDayKey = try c.decodeIfPresent(String.self, forKey: .lastCompletedDayKey)
+        self.todayPomodoros = max(0, try c.decodeIfPresent(Int.self, forKey: .todayPomodoros) ?? 0)
+        self.todayFocusSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .todayFocusSeconds) ?? 0)
+        self.totalPomodoros = max(0, try c.decodeIfPresent(Int.self, forKey: .totalPomodoros) ?? 0)
     }
 
     public static func todayKey(for date: Date = Date(), calendar: Calendar = .current) -> String {
@@ -526,6 +742,8 @@ public struct StandLockStats: Codable, Equatable, Sendable {
         dayKey = today
         todayCompleted = 0
         todaySkipped = 0
+        todayPomodoros = 0
+        todayFocusSeconds = 0
         if let last = lastCompletedDayKey,
            let gap = Self.daysBetween(last, today, calendar: calendar),
            gap > 1 {
@@ -561,6 +779,13 @@ public struct StandLockStats: Codable, Equatable, Sendable {
         rolloverIfNeeded(now: now, calendar: calendar)
         todaySkipped += 1
         consecutiveCompleted = 0
+    }
+
+    public mutating func recordPomodoroCompleted(focusSeconds: Int, now: Date = Date(), calendar: Calendar = .current) {
+        rolloverIfNeeded(now: now, calendar: calendar)
+        todayPomodoros += 1
+        todayFocusSeconds += max(0, focusSeconds)
+        totalPomodoros += 1
     }
 }
 
@@ -608,6 +833,17 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     @Published public private(set) var isPreBreakHUDVisible: Bool = false
     @Published public private(set) var lastStatusNote: String? = nil
 
+    // MARK: - Pomodoro Published State
+
+    @Published public private(set) var pomodoroPhase: PomodoroPhase = .focus
+    @Published public private(set) var pomodoroRunState: PomodoroRunState = .idle
+    @Published public private(set) var pomodoroRemainingSeconds: Int
+    @Published public private(set) var pomodoroCompletedRoundsInCycle: Int = 0
+
+    public var isPomodoroMode: Bool {
+        config.workMode == .pomodoro
+    }
+
     /// Minimum continuous zero-input duration required before auto-crediting an unlocked away episode.
     /// Prevents short 20s eye-care breaks or 2-minute reading pauses from falsely wiping work progress.
     public var effectiveIdleAutoCreditThresholdSeconds: Double {
@@ -619,6 +855,18 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     public var menuBarCountdownText: String {
         if !isRunning {
             return "已停用"
+        }
+        if isPomodoroMode {
+            switch pomodoroRunState {
+            case .idle:
+                return "番茄待机"
+            case .running:
+                return "\(pomodoroPhase.shortMenuBarPrefix) \(Self.formatCompactBreakCountdown(pomodoroRemainingSeconds))"
+            case .paused:
+                return "暂停 \(Self.formatCompactBreakCountdown(pomodoroRemainingSeconds))"
+            case .awaitingNextPhase:
+                return "待\(pomodoroPhase.shortMenuBarPrefix)"
+            }
         }
         if isBreakActive {
             return "休息 \(Self.formatCompactBreakCountdown(breakRemainingSeconds))"
@@ -677,6 +925,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     private var cachedCallDetail: String? = nil
     private var callGraceUntil: Date? = nil
     private var callProbeInFlight: Bool = false
+    private var micSustainedSince: Date? = nil
 
     private var lastCalendarCheckTime: Date = .distantPast
     private var cachedCalendarBusy: Bool = false
@@ -688,6 +937,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
     private var preBreakHUDController: StandLockPreBreakHUDController?
     private var overlayController: StandLockOverlayController?
+    private var isPomodoroBreakOverlayActive: Bool = false
 
     // MARK: - Init & Deinit
 
@@ -701,6 +951,8 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         self.configFileURL = baseDir.appendingPathComponent("standlock_config.json")
         self.statsFileURL = baseDir.appendingPathComponent("standlock_stats.json")
 
+        let rawConfigData = try? Data(contentsOf: configFileURL)
+        let needsPrefVersionMigration = rawConfigData.flatMap { String(data: $0, encoding: .utf8) }.map { !$0.contains("pomodoroPreferencesVersion") } ?? false
         let loadedConfig = Self.loadJSON(StandLockConfig.self, from: configFileURL) ?? StandLockConfig()
         var loadedStats = Self.loadJSON(StandLockStats.self, from: statsFileURL) ?? StandLockStats()
         loadedStats.rolloverIfNeeded()
@@ -708,9 +960,13 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         self.config = loadedConfig
         self.stats = loadedStats
         self.secondsUntilNextBreak = loadedConfig.workIntervalSeconds
+        self.pomodoroRemainingSeconds = loadedConfig.pomodoroDurationSeconds(for: .focus)
         self.currentExercise = StandLockExercise.builtIn.randomElement() ?? StandLockExercise.builtIn[0]
 
         super.init()
+        if needsPrefVersionMigration {
+            persistConfig()
+        }
     }
 
     deinit {
@@ -751,7 +1007,11 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         lastTickWallTime = Date()
         installSystemObservers()
         startTickTimer()
-        refreshScheduleWindowState()
+        if isPomodoroMode {
+            isOutsideScheduleWindow = false
+        } else {
+            refreshScheduleWindowState()
+        }
     }
 
     public func stop() {
@@ -769,6 +1029,12 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             isBreakActive = false
             breakRemainingSeconds = 0
             dismissBreakOverlay()
+        }
+        if isPomodoroBreakOverlayActive {
+            dismissPomodoroBreakOverlay()
+        }
+        if pomodoroRunState == .running {
+            pomodoroRunState = .paused
         }
         isDeferredByCall = false
         deferralReason = nil
@@ -913,8 +1179,244 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         case "reset":
             resetTimer()
             return true
+        case "pomodoro_start":
+            startOrResumePomodoro()
+            return true
+        case "pomodoro_pause":
+            pausePomodoro()
+            return true
+        case "pomodoro_toggle":
+            togglePomodoroPlayPause()
+            return true
+        case "pomodoro_skip":
+            skipPomodoroPhase()
+            return true
+        case "pomodoro_reset":
+            resetPomodoroCycle()
+            return true
         default:
             return false
+        }
+    }
+
+    // MARK: - Work Mode & Pomodoro Controls
+
+    public func switchWorkMode(to mode: StandLockWorkMode) {
+        guard config.workMode != mode else { return }
+        var updated = config
+        updated.workMode = mode
+        config = updated
+    }
+
+    public func startOrResumePomodoro() {
+        if config.workMode != .pomodoro {
+            switchWorkMode(to: .pomodoro)
+        }
+        if !isRunning {
+            start()
+        }
+        guard pomodoroRunState != .running else { return }
+
+        if pomodoroRemainingSeconds <= 0 {
+            pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: pomodoroPhase)
+        }
+        let wasPaused = (pomodoroRunState == .paused)
+        pomodoroRunState = .running
+        lastTickWallTime = Date()
+        ensureTickTimerRunning()
+
+        if pomodoroPhase == .shortBreak || pomodoroPhase == .longBreak {
+            if config.pomodoroUseBreakOverlay {
+                presentPomodoroBreakOverlay()
+            }
+            lastStatusNote = wasPaused ? "已继续\(pomodoroPhase.title)" : "已开始\(pomodoroPhase.title)"
+        } else {
+            dismissPomodoroBreakOverlay()
+            lastStatusNote = wasPaused ? "已继续专注" : "专注计时已开始"
+        }
+    }
+
+    public func pausePomodoro() {
+        guard pomodoroRunState == .running else { return }
+        pomodoroRunState = .paused
+        if isPomodoroBreakOverlayActive {
+            dismissPomodoroBreakOverlay()
+        }
+        lastStatusNote = nil
+        postHUD("番茄计时已暂停", style: "info", icon: "timer")
+    }
+
+    public func togglePomodoroPlayPause() {
+        if pomodoroRunState == .running {
+            pausePomodoro()
+        } else {
+            startOrResumePomodoro()
+        }
+    }
+
+    public func skipPomodoroPhase() {
+        switch pomodoroPhase {
+        case .focus:
+            dismissPomodoroBreakOverlay()
+            let nextPhase: PomodoroPhase = pomodoroCompletedRoundsInCycle >= config.pomodoroRoundsBeforeLongBreak
+                ? .longBreak
+                : .shortBreak
+            pomodoroPhase = nextPhase
+            pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: nextPhase)
+            if config.pomodoroAutoStartBreaks {
+                if !isRunning {
+                    start()
+                }
+                pomodoroRunState = .running
+                lastTickWallTime = Date()
+                ensureTickTimerRunning()
+                if config.pomodoroUseBreakOverlay {
+                    presentPomodoroBreakOverlay()
+                }
+                lastStatusNote = "已跳过专注，进入\(nextPhase.title)"
+            } else {
+                pomodoroRunState = .awaitingNextPhase
+                lastStatusNote = "已跳过专注，等待开始\(nextPhase.title)"
+            }
+            postHUD("已跳过本段专注", subtitle: "下一段：\(nextPhase.title)", style: "info", icon: "timer")
+
+        case .shortBreak, .longBreak:
+            finishPomodoroBreakPhase(skipped: true)
+        }
+    }
+
+    public func resetPomodoroCurrentPhase() {
+        dismissPomodoroBreakOverlay()
+        pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: pomodoroPhase)
+        pomodoroRunState = (pomodoroPhase == .focus && pomodoroCompletedRoundsInCycle == 0) ? .idle : .awaitingNextPhase
+        lastStatusNote = "已重置当前\(pomodoroPhase.shortMenuBarPrefix)阶段"
+    }
+
+    public func resetPomodoroCycle() {
+        dismissPomodoroBreakOverlay()
+        pomodoroPhase = .focus
+        pomodoroRunState = .idle
+        pomodoroCompletedRoundsInCycle = 0
+        pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: .focus)
+        lastStatusNote = nil
+        postHUD("已重置本轮番茄钟", style: "info", icon: "timer")
+    }
+
+    public func applyPomodoroPreset(_ preset: PomodoroPreset) {
+        var updated = config
+        updated.pomodoroFocusMinutes = preset.focusMinutes
+        updated.pomodoroShortBreakMinutes = preset.shortBreakMinutes
+        updated.pomodoroLongBreakMinutes = preset.longBreakMinutes
+        updated.pomodoroRoundsBeforeLongBreak = preset.roundsBeforeLongBreak
+        config = updated
+
+        let phaseSecs = updated.pomodoroDurationSeconds(for: pomodoroPhase)
+        if pomodoroRunState == .idle || pomodoroRunState == .awaitingNextPhase {
+            pomodoroRemainingSeconds = phaseSecs
+        } else if pomodoroRemainingSeconds > phaseSecs {
+            pomodoroRemainingSeconds = phaseSecs
+        }
+        lastStatusNote = nil
+        postHUD("已切换为 \(preset.title)", style: "info", icon: "timer")
+    }
+
+    /// Deterministic helper for unit tests to advance active Pomodoro timer without wall-clock waiting.
+    public func advancePomodoroForTesting(seconds: Int) {
+        guard isPomodoroMode, seconds > 0 else { return }
+        advancePomodoroCountdown(by: seconds)
+    }
+
+    private func advancePomodoroCountdown(by seconds: Int) {
+        var delta = max(0, seconds)
+        while delta > 0 && isPomodoroMode && pomodoroRunState == .running {
+            if pomodoroRemainingSeconds > delta {
+                pomodoroRemainingSeconds -= delta
+                delta = 0
+            } else {
+                delta -= max(0, pomodoroRemainingSeconds)
+                pomodoroRemainingSeconds = 0
+                handlePomodoroPhaseCompleted()
+            }
+        }
+    }
+
+    private func handlePomodoroPhaseCompleted() {
+        switch pomodoroPhase {
+        case .focus:
+            completePomodoroFocusPhase()
+        case .shortBreak, .longBreak:
+            finishPomodoroBreakPhase(skipped: false)
+        }
+    }
+
+    private func completePomodoroFocusPhase() {
+        let focusSeconds = config.pomodoroFocusMinutes * 60
+        stats.recordPomodoroCompleted(focusSeconds: focusSeconds)
+        persistStats()
+
+        if config.playChimeSound {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+
+        pomodoroCompletedRoundsInCycle += 1
+        let nextPhase: PomodoroPhase = pomodoroCompletedRoundsInCycle >= config.pomodoroRoundsBeforeLongBreak
+            ? .longBreak
+            : .shortBreak
+        pomodoroPhase = nextPhase
+        pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: nextPhase)
+
+        postHUD(
+            "完成 1 个番茄",
+            subtitle: "今日已完成 \(stats.todayPomodoros) 个 · 下一段：\(nextPhase.title)",
+            style: "success",
+            icon: "timer"
+        )
+
+        if config.pomodoroAutoStartBreaks {
+            pomodoroRunState = .running
+            lastTickWallTime = Date()
+            lastStatusNote = "专注完成，已自动开始\(nextPhase.title)"
+            if config.pomodoroUseBreakOverlay {
+                presentPomodoroBreakOverlay()
+            }
+        } else {
+            pomodoroRunState = .awaitingNextPhase
+            dismissPomodoroBreakOverlay()
+            lastStatusNote = "专注完成，等待开始\(nextPhase.title)"
+        }
+    }
+
+    private func finishPomodoroBreakPhase(skipped: Bool) {
+        let wasLongBreak = (pomodoroPhase == .longBreak)
+        let finishedTitle = pomodoroPhase.title
+        dismissPomodoroBreakOverlay()
+
+        if wasLongBreak {
+            pomodoroCompletedRoundsInCycle = 0
+        }
+        pomodoroPhase = .focus
+        pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: .focus)
+
+        if !skipped {
+            if config.playChimeSound {
+                NSSound(named: NSSound.Name("Glass"))?.play()
+            }
+            postHUD("\(finishedTitle)结束", subtitle: "准备开始下一轮专注", style: "success", icon: "timer")
+        } else {
+            postHUD("已跳过\(finishedTitle)", subtitle: "已切回专注阶段", style: "info", icon: "timer")
+        }
+
+        if config.pomodoroAutoStartNextFocus {
+            if !isRunning {
+                start()
+            }
+            pomodoroRunState = .running
+            lastTickWallTime = Date()
+            ensureTickTimerRunning()
+            lastStatusNote = skipped ? "已跳过\(finishedTitle)，已开始下一轮专注" : "\(finishedTitle)结束，已自动开始专注"
+        } else {
+            pomodoroRunState = .awaitingNextPhase
+            lastStatusNote = skipped ? "已跳过\(finishedTitle)，等待开始专注" : "\(finishedTitle)结束，等待开始专注"
         }
     }
 
@@ -924,15 +1426,28 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         if !isRunning {
             start()
         }
+        if config.workMode != .standLock {
+            switchWorkMode(to: .standLock)
+        }
+        // Self-heal if isBreakActive ever drifted true without a live overlay in GUI mode.
+        if isBreakActive && NSApp != nil && overlayController == nil {
+            isBreakActive = false
+            breakRemainingSeconds = 0
+        }
         guard !isBreakActive else { return }
 
         dismissPreBreakHUD()
         preBreakDismissedForCurrentCycle = false
+        hasCreditedCurrentIdleEpisode = false
+        pendingAutoCreditReturnToast = false
+        isScreenLocked = false
         isPaused = false
         isDeferredByCall = false
         deferralReason = nil
         callGraceUntil = nil
         lastStatusNote = nil
+        lastTickWallTime = Date()
+        ensureTickTimerRunning()
 
         currentBreakPlannedDuration = config.breakDurationSeconds
         breakRemainingSeconds = config.breakDurationSeconds
@@ -1002,6 +1517,10 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     }
 
     public func togglePause() {
+        guard !isBreakActive else { return }
+        if !isRunning {
+            start()
+        }
         setPaused(!isPaused)
     }
 
@@ -1010,31 +1529,44 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         isPaused = paused
         if paused {
             dismissPreBreakHUD()
-            lastStatusNote = "久坐提醒已暂停"
+            lastStatusNote = nil
             postHUD("久坐提醒已暂停", style: "info")
         } else {
+            isScreenLocked = false
+            hasCreditedCurrentIdleEpisode = false
+            pendingAutoCreditReturnToast = false
+            lastBreakEndedAt = Date()
+            lastTickWallTime = Date()
+            ensureTickTimerRunning()
             lastStatusNote = nil
             postHUD("久坐提醒已恢复", style: "success")
         }
     }
 
     public func resetTimer() {
+        if !isRunning {
+            start()
+        }
         dismissPreBreakHUD()
         if isBreakActive {
             isBreakActive = false
             breakRemainingSeconds = 0
             dismissBreakOverlay()
         }
+        isPaused = false
+        isDeferredByCall = false
+        deferralReason = nil
+        callGraceUntil = nil
         secondsUntilNextBreak = config.workIntervalSeconds
         preBreakDismissedForCurrentCycle = false
         hasCreditedCurrentIdleEpisode = false
         pendingAutoCreditReturnToast = false
         isScreenLocked = false
-        callGraceUntil = nil
         lastBreakEndedAt = Date()
         lastTickWallTime = Date()
         ensureTickTimerRunning()
-        lastStatusNote = "计时已重置为 \(config.workIntervalMinutes) 分钟"
+        lastStatusNote = nil
+        postHUD("计时已重置为 \(config.workIntervalMinutes) 分钟", style: "info")
     }
 
     public func applyPreset(_ preset: StandLockPreset) {
@@ -1047,7 +1579,8 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             preBreakDismissedForCurrentCycle = false
             dismissPreBreakHUD()
         }
-        lastStatusNote = "已应用预设：\(preset.title)"
+        lastStatusNote = nil
+        postHUD("已切换为 \(preset.shortTitle)", style: "info")
     }
 
     public func nextExercise() {
@@ -1067,6 +1600,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     /// Deterministic helper for unit tests to verify idle/away auto-credit reset without waiting real wall-clock time.
     @discardableResult
     public func evaluateIdleAutoCreditForTesting(idleSeconds: Double, screenLocked: Bool = false) -> Bool {
+        guard !isPomodoroMode else { return false }
         guard config.idleAutoCreditEnabled, !isBreakActive, !isPaused else { return false }
         let threshold = effectiveIdleAutoCreditThresholdSeconds
         guard screenLocked || idleSeconds >= threshold else { return false }
@@ -1179,6 +1713,14 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
         if stats.rolloverIfNeeded(now: now) {
             persistStats()
+        }
+
+        // 0. Pomodoro mode: active task-oriented countdown (no idle reset, no schedule silence, no call deferral)
+        if isPomodoroMode {
+            if pomodoroRunState == .running {
+                advancePomodoroCountdown(by: elapsedSeconds)
+            }
+            return
         }
 
         // 1. Active break countdown
@@ -1329,13 +1871,67 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         isOutsideScheduleWindow = !within
     }
 
+    private func handleWorkModeChanged(to mode: StandLockWorkMode) {
+        dismissPreBreakHUD()
+        dismissPomodoroBreakOverlay()
+        dismissBreakOverlay()
+        if isBreakActive {
+            isBreakActive = false
+            breakRemainingSeconds = 0
+        }
+        isDeferredByCall = false
+        deferralReason = nil
+        callGraceUntil = nil
+        preBreakDismissedForCurrentCycle = false
+
+        if mode == .pomodoro {
+            isOutsideScheduleWindow = false
+            pomodoroPhase = .focus
+            pomodoroRunState = .idle
+            pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: .focus)
+            pomodoroCompletedRoundsInCycle = 0
+            lastStatusNote = nil
+        } else {
+            pomodoroPhase = .focus
+            pomodoroRunState = .idle
+            pomodoroRemainingSeconds = config.pomodoroDurationSeconds(for: .focus)
+            pomodoroCompletedRoundsInCycle = 0
+            isPaused = false
+            secondsUntilNextBreak = config.workIntervalSeconds
+            hasCreditedCurrentIdleEpisode = false
+            pendingAutoCreditReturnToast = false
+            lastBreakEndedAt = Date()
+            lastTickWallTime = Date()
+            refreshScheduleWindowState()
+            lastStatusNote = nil
+        }
+    }
+
     private func handleConfigChanged(old: StandLockConfig, new: StandLockConfig) {
+        if old.workMode != new.workMode {
+            handleWorkModeChanged(to: new.workMode)
+            return
+        }
+
         if old.workIntervalMinutes != new.workIntervalMinutes && !isBreakActive {
             let newWorkSecs = new.workIntervalSeconds
             if secondsUntilNextBreak > newWorkSecs || secondsUntilNextBreak == old.workIntervalSeconds {
                 secondsUntilNextBreak = newWorkSecs
             }
         }
+
+        let oldPomodoroPhaseSecs = old.pomodoroDurationSeconds(for: pomodoroPhase)
+        let newPomodoroPhaseSecs = new.pomodoroDurationSeconds(for: pomodoroPhase)
+        if oldPomodoroPhaseSecs != newPomodoroPhaseSecs {
+            if pomodoroRunState == .idle || pomodoroRunState == .awaitingNextPhase || pomodoroRemainingSeconds == oldPomodoroPhaseSecs || pomodoroRemainingSeconds > newPomodoroPhaseSecs {
+                pomodoroRemainingSeconds = newPomodoroPhaseSecs
+            }
+        }
+
+        if old.pomodoroUseBreakOverlay && !new.pomodoroUseBreakOverlay && isPomodoroBreakOverlayActive {
+            dismissPomodoroBreakOverlay()
+        }
+
         if !new.preBreakNoticeEnabled {
             dismissPreBreakHUD()
         }
@@ -1347,7 +1943,9 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             isDeferredByCall = false
             deferralReason = nil
         }
-        refreshScheduleWindowState()
+        if !isPomodoroMode {
+            refreshScheduleWindowState()
+        }
     }
 
     // MARK: - Idle, Sleep & Screen Lock Observers
@@ -1447,7 +2045,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isBreakActive else { return }
+                guard let self, self.isBreakActive || self.isPomodoroBreakOverlayActive else { return }
                 self.overlayController?.rebuildForCurrentScreens()
             }
         }
@@ -1469,6 +2067,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     }
 
     private func handleReturnedFromAway(since startDate: Date?) {
+        guard !isPomodoroMode else { return }
         guard isRunning, config.idleAutoCreditEnabled, !isPaused else { return }
         guard let startDate else { return }
         let awayDuration = Date().timeIntervalSince(startDate)
@@ -1524,6 +2123,8 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         guard checkCalls else {
             cachedCallActive = false
             cachedCallDetail = nil
+            micSustainedSince = nil
+            callGraceUntil = nil
             return
         }
 
@@ -1532,38 +2133,224 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         lastCallProbeTime = now
 
         probeQueue.async { [weak self] in
-            let micActive = Self.isAnyMicrophoneInputRunning()
+            let micProbe = Self.probeActiveMicrophoneCallSignal()
             let camActive = Self.isAnyCameraDeviceRunning()
-            let active = micActive || camActive
-            let detail: String?
-            if micActive && camActive {
-                detail = "通话/会议中，结束后自动提醒"
-            } else if camActive {
-                detail = "摄像头使用中，结束后自动提醒"
-            } else if micActive {
-                detail = "通话/会议中，结束后自动提醒"
-            } else {
-                detail = nil
-            }
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.callProbeInFlight = false
+                let sampleTime = Date()
                 let wasActive = self.cachedCallActive
+
+                let sustainedMicActive: Bool
+                if micProbe.hasCandidateMic {
+                    if self.micSustainedSince == nil {
+                        self.micSustainedSince = sampleTime
+                    }
+                    let heldSeconds = sampleTime.timeIntervalSince(self.micSustainedSince ?? sampleTime)
+                    let requiredSeconds: TimeInterval = micProbe.isDedicatedMeetingApp
+                        ? Self.meetingAppMicSustainSeconds
+                        : Self.generalMicCallSustainSeconds
+                    sustainedMicActive = heldSeconds >= requiredSeconds
+                } else {
+                    self.micSustainedSince = nil
+                    sustainedMicActive = false
+                }
+
+                let active = camActive || sustainedMicActive
+                let detail: String?
+                if sustainedMicActive && camActive {
+                    detail = "通话/会议中，结束后自动提醒"
+                } else if camActive {
+                    detail = "摄像头使用中，结束后自动提醒"
+                } else if sustainedMicActive {
+                    detail = "通话/会议中，结束后自动提醒"
+                } else {
+                    detail = nil
+                }
+
                 self.cachedCallActive = active
                 self.cachedCallDetail = detail
 
                 if wasActive && !active && graceMinutes > 0 {
-                    // Only apply post-call grace if a break was actually waiting or due within grace window
-                    if self.isDeferredByCall || self.secondsUntilNextBreak <= graceMinutes * 60 {
-                        self.callGraceUntil = Date().addingTimeInterval(TimeInterval(graceMinutes * 60))
+                    // Only apply post-call grace when a break was actually blocked or imminent within the grace window
+                    let graceThreshold = max(self.config.preBreakNoticeSeconds, graceMinutes * 60)
+                    if self.secondsUntilNextBreak <= graceThreshold {
+                        self.callGraceUntil = sampleTime.addingTimeInterval(TimeInterval(graceMinutes * 60))
                     }
                 }
             }
         }
     }
 
-    /// Checks CoreAudio hardware input devices for active microphone usage (`kAudioDevicePropertyDeviceIsRunningSomewhere`).
+    public struct MicrophoneCallProbeResult: Equatable, Sendable {
+        public let hasCandidateMic: Bool
+        public let isDedicatedMeetingApp: Bool
+        public let activeBundleIDs: [String]
+    }
+
+    public nonisolated static let meetingAppMicSustainSeconds: TimeInterval = 6.0
+    public nonisolated static let generalMicCallSustainSeconds: TimeInterval = 20.0
+
+    /// Returns true for macOS IMEs, dictation, Siri, and voice-to-text input apps that briefly open the mic
+    /// and must NEVER be misclassified as a live call or meeting.
+    nonisolated public static func isVoiceInputOrDictationProcess(
+        bundleID: String,
+        bundlePath: String? = nil
+    ) -> Bool {
+        let bid = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let path = (bundlePath ?? "").lowercased()
+        if path.contains("/input methods/") || path.contains("/inputmethods/") {
+            return true
+        }
+        let excludedTokens = [
+            "inputmethod",
+            "dictation",
+            "corespeech",
+            "assistantd",
+            "com.apple.siri",
+            "com.apple.speech",
+            "accessibility.heard",
+            "com.apple.controlcenter",
+            "kkvoice",
+            "typeless",
+            "spokenly",
+            "wispr",
+            "superwhisper",
+            "macwhisper",
+            "whisper",
+            "voiceink",
+            "aquavoice",
+            "shandianshuo",
+            "doubaovoice",
+            "voiceinput",
+            "voicetype",
+            "speechtotext",
+            "wetype"
+        ]
+        for token in excludedTokens {
+            if bid.contains(token) || path.contains(token) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns true for dedicated video/voice calling and meeting applications.
+    nonisolated public static func isDedicatedMeetingProcess(bundleID: String) -> Bool {
+        let bid = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !bid.isEmpty else { return false }
+        let meetingBundles: Set<String> = [
+            "com.apple.avconferenced",
+            "com.apple.facetime",
+            "com.apple.telephonyutilities",
+            "us.zoom.xos",
+            "com.tencent.meeting",
+            "com.tencent.wemeet",
+            "com.microsoft.teams",
+            "com.microsoft.teams2",
+            "com.electron.lark",
+            "com.bytedance.feishu",
+            "com.alibaba.dingtalkmac",
+            "com.hnc.discord",
+            "com.tinyspeck.slackmacgap",
+            "com.cisco.webexmeetingsapp",
+            "com.skype.skype"
+        ]
+        if meetingBundles.contains(bid) {
+            return true
+        }
+        return bid.hasPrefix("com.tencent.meeting")
+            || bid.hasPrefix("com.bytedance.feishu")
+            || bid.hasPrefix("com.electron.lark")
+            || bid.hasPrefix("us.zoom.")
+            || bid.hasPrefix("com.microsoft.teams")
+    }
+
+    /// Inspects active CoreAudio recording processes (macOS 14.2+) to filter out voice-input/dictation apps
+    /// before falling back to input-scoped CoreAudio device inspection.
+    nonisolated public static func probeActiveMicrophoneCallSignal() -> MicrophoneCallProbeResult {
+        if #available(macOS 14.2, *) {
+            var listAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyProcessObjectList,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var dataSize: UInt32 = 0
+            if AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &dataSize) == noErr,
+               dataSize > 0 {
+                let count = Int(dataSize) / MemoryLayout<AudioObjectID>.size
+                var processIDs = [AudioObjectID](repeating: 0, count: count)
+                if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &dataSize, &processIDs) == noErr {
+                    var candidateBundles: [String] = []
+                    var hasDedicatedMeeting = false
+
+                    for procObj in processIDs {
+                        var inAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyIsRunningInput,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        var isRunningInput: UInt32 = 0
+                        var inSize = UInt32(MemoryLayout<UInt32>.size)
+                        guard AudioObjectGetPropertyData(procObj, &inAddr, 0, nil, &inSize, &isRunningInput) == noErr,
+                              isRunningInput != 0 else {
+                            continue
+                        }
+
+                        var bidAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyBundleID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        var cfBid: Unmanaged<CFString>?
+                        var bidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+                        var bundleID = ""
+                        if AudioObjectGetPropertyData(procObj, &bidAddr, 0, nil, &bidSize, &cfBid) == noErr,
+                           let str = cfBid?.takeRetainedValue() as String? {
+                            bundleID = str
+                        }
+
+                        var pidAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyPID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        var pid: pid_t = 0
+                        var pidSize = UInt32(MemoryLayout<pid_t>.size)
+                        var bundlePath: String? = nil
+                        if AudioObjectGetPropertyData(procObj, &pidAddr, 0, nil, &pidSize, &pid) == noErr, pid > 0 {
+                            bundlePath = NSRunningApplication(processIdentifier: pid)?.bundleURL?.path
+                        }
+
+                        if isVoiceInputOrDictationProcess(bundleID: bundleID, bundlePath: bundlePath) {
+                            continue
+                        }
+                        candidateBundles.append(bundleID)
+                        if isDedicatedMeetingProcess(bundleID: bundleID) {
+                            hasDedicatedMeeting = true
+                        }
+                    }
+
+                    return MicrophoneCallProbeResult(
+                        hasCandidateMic: !candidateBundles.isEmpty,
+                        isDedicatedMeetingApp: hasDedicatedMeeting,
+                        activeBundleIDs: candidateBundles
+                    )
+                }
+            }
+        }
+
+        // Fallback for macOS 14.0–14.1: input-scoped CoreAudio device check (never triggers on playback)
+        let running = isAnyMicrophoneInputRunning()
+        return MicrophoneCallProbeResult(
+            hasCandidateMic: running,
+            isDedicatedMeetingApp: false,
+            activeBundleIDs: []
+        )
+    }
+
+    /// Checks CoreAudio hardware input devices for active microphone usage (input-scoped so playback never triggers).
     nonisolated public static func isAnyMicrophoneInputRunning() -> Bool {
         var propAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
@@ -1622,7 +2409,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
             var runningAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
-                mScope: kAudioObjectPropertyScopeGlobal,
+                mScope: kAudioObjectPropertyScopeInput,
                 mElement: kAudioObjectPropertyElementMain
             )
             var isRunning: UInt32 = 0
@@ -1727,9 +2514,12 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     }
 
     private func presentBreakOverlay() {
+        guard NSApp != nil else { return }
         dismissBreakOverlay()
+        isPomodoroBreakOverlayActive = false
         let controller = StandLockOverlayController(
             module: self,
+            isPomodoroBreak: false,
             onSkip: { [weak self] in
                 self?.endBreakEarly(skipped: true)
             },
@@ -1745,6 +2535,36 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         )
         overlayController = controller
         controller.present()
+    }
+
+    private func presentPomodoroBreakOverlay() {
+        guard NSApp != nil else { return }
+        dismissBreakOverlay()
+        isPomodoroBreakOverlayActive = true
+        nextExercise()
+        let controller = StandLockOverlayController(
+            module: self,
+            isPomodoroBreak: true,
+            onSkip: { [weak self] in
+                self?.skipPomodoroPhase()
+            },
+            onSnooze: { [weak self] in
+                self?.skipPomodoroPhase()
+            },
+            onEmergencyExit: { [weak self] in
+                self?.skipPomodoroPhase()
+            },
+            onNextExercise: { [weak self] in
+                self?.nextExercise()
+            }
+        )
+        overlayController = controller
+        controller.present()
+    }
+
+    private func dismissPomodoroBreakOverlay() {
+        isPomodoroBreakOverlayActive = false
+        dismissBreakOverlay()
     }
 
     private func dismissBreakOverlay() {
@@ -1780,6 +2600,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
 
     private func statusPayload() -> [String: Any] {
         var payload: [String: Any] = [
+            "work_mode": config.workMode.rawValue,
             "is_running": isRunning,
             "is_break_active": isBreakActive,
             "is_paused": isPaused,
@@ -1787,6 +2608,10 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
             "is_outside_schedule_window": isOutsideScheduleWindow,
             "seconds_until_next_break": secondsUntilNextBreak,
             "break_remaining_seconds": breakRemainingSeconds,
+            "pomodoro_phase": pomodoroPhase.rawValue,
+            "pomodoro_run_state": pomodoroRunState.rawValue,
+            "pomodoro_remaining_seconds": pomodoroRemainingSeconds,
+            "pomodoro_completed_rounds_in_cycle": pomodoroCompletedRoundsInCycle,
             "menu_bar_text": menuBarCountdownText,
             "work_interval_minutes": config.workIntervalMinutes,
             "break_duration_seconds": config.breakDurationSeconds,
@@ -1805,17 +2630,20 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
                 "best_streak_days": stats.bestStreakDays,
                 "consecutive_completed": stats.consecutiveCompleted,
                 "total_completed": stats.totalCompleted,
-                "total_break_seconds": stats.totalBreakSeconds
+                "total_break_seconds": stats.totalBreakSeconds,
+                "today_pomodoros": stats.todayPomodoros,
+                "today_focus_seconds": stats.todayFocusSeconds,
+                "total_pomodoros": stats.totalPomodoros
             ]
         ]
         payload["deferral_reason"] = deferralReason ?? NSNull()
         return payload
     }
 
-    private func postHUD(_ title: String, subtitle: String? = nil, style: String = "info") {
+    private func postHUD(_ title: String, subtitle: String? = nil, style: String = "info", icon: String = "figure.stand") {
         var info: [String: Any] = [
             "title": title,
-            "icon": "figure.stand",
+            "icon": icon,
             "style": style
         ]
         if let subtitle, !subtitle.isEmpty {
@@ -1829,6 +2657,64 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
         let m = clamped / 60
         let s = clamped % 60
         return String(format: "%d:%02d", m, s)
+    }
+
+    public struct ConfirmationMatchResult: Equatable, Sendable {
+        public let normalizedTyped: String
+        public let normalizedTarget: String
+        public let matchedPrefixCount: Int
+        public let targetCount: Int
+        public let isExactMatch: Bool
+        public let firstMismatchCharacter: Character?
+    }
+
+    /// Normalizes confirmation phrase input for reliable comparison across Chinese IME commits
+    /// (strips invisible zero-width format characters and canonicalizes NFC; strips accidental
+    /// internal whitespace when the target phrase itself contains no spaces).
+    public nonisolated static func normalizeConfirmationText(_ text: String, preservingInternalSpaces: Bool) -> String {
+        let nfc = text.precomposedStringWithCanonicalMapping
+        let invisibleScalars: Set<Unicode.Scalar> = [
+            "\u{200B}", "\u{200C}", "\u{200D}", "\u{200E}", "\u{200F}",
+            "\u{2060}", "\u{FEFF}", "\u{00AD}", "\u{FFFC}"
+        ]
+        let filteredScalars = nfc.unicodeScalars.filter { !invisibleScalars.contains($0) }
+        let cleaned = String(String.UnicodeScalarView(filteredScalars))
+        if preservingInternalSpaces {
+            let parts = cleaned.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+            return parts.joined(separator: " ")
+        }
+        return String(cleaned.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    }
+
+    /// Evaluates live confirmation text against the required target phrase.
+    public nonisolated static func evaluateConfirmationInput(_ typed: String, target: String) -> ConfirmationMatchResult {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetHasSpaces = trimmedTarget.unicodeScalars.contains { CharacterSet.whitespacesAndNewlines.contains($0) }
+        let normTarget = normalizeConfirmationText(trimmedTarget, preservingInternalSpaces: targetHasSpaces)
+        let normTyped = normalizeConfirmationText(typed, preservingInternalSpaces: targetHasSpaces)
+
+        let typedChars = Array(normTyped)
+        let targetChars = Array(normTarget)
+        var prefix = 0
+        for (a, b) in zip(typedChars, targetChars) {
+            if a == b {
+                prefix += 1
+            } else {
+                break
+            }
+        }
+        let exact = !normTarget.isEmpty && normTyped == normTarget
+        let mismatchChar: Character? = (!exact && typedChars.count > prefix && prefix < targetChars.count)
+            ? targetChars[prefix]
+            : nil
+        return ConfirmationMatchResult(
+            normalizedTyped: normTyped,
+            normalizedTarget: normTarget,
+            matchedPrefixCount: prefix,
+            targetCount: targetChars.count,
+            isExactMatch: exact,
+            firstMismatchCharacter: mismatchChar
+        )
     }
 
     public static func formatBreakDurationZH(_ seconds: Int) -> String {
@@ -1916,6 +2802,7 @@ private final class StandLockPreBreakHUDController {
     func dismiss() {
         guard let currentPanel = panel else { return }
         panel = nil
+        currentPanel.ignoresMouseEvents = true
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.14
@@ -2013,10 +2900,8 @@ private struct StandLockHUDChipButtonStyle: ButtonStyle {
 private final class StandLockOverlayWindow: NSWindow {
     var onEscapeKey: (() -> Void)?
     var onEmergencyExitKey: (() -> Void)?
-    private lazy var noPasteEditor: NoPasteFieldEditor = {
-        let tv = NoPasteFieldEditor()
-        tv.isFieldEditor = true
-        return tv
+    private lazy var noPasteEditor: StandLockNoPasteFieldEditor = {
+        StandLockNoPasteFieldEditor()
     }()
 
     override var canBecomeKey: Bool { true }
@@ -2046,6 +2931,7 @@ private final class StandLockOverlayWindow: NSWindow {
 @MainActor
 public final class StandLockOverlayController {
     private unowned let module: StandLockModule
+    private let isPomodoroBreak: Bool
     private let onSkip: () -> Void
     private let onSnooze: () -> Void
     private let onEmergencyExit: () -> Void
@@ -2057,12 +2943,14 @@ public final class StandLockOverlayController {
 
     public init(
         module: StandLockModule,
+        isPomodoroBreak: Bool = false,
         onSkip: @escaping () -> Void,
         onSnooze: @escaping () -> Void,
         onEmergencyExit: @escaping () -> Void,
         onNextExercise: @escaping () -> Void
     ) {
         self.module = module
+        self.isPomodoroBreak = isPomodoroBreak
         self.onSkip = onSkip
         self.onSnooze = onSnooze
         self.onEmergencyExit = onEmergencyExit
@@ -2070,6 +2958,7 @@ public final class StandLockOverlayController {
     }
 
     public func present() {
+        guard NSApp != nil else { return }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousFrontmostApp = front
@@ -2093,6 +2982,11 @@ public final class StandLockOverlayController {
         previousFrontmostApp = nil
         guard !exitingWindows.isEmpty else { return }
 
+        // Immediately release mouse hit-testing so fading overlay windows never swallow clicks below.
+        for win in exitingWindows {
+            win.ignoresMouseEvents = true
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.22
             for win in exitingWindows {
@@ -2103,10 +2997,12 @@ public final class StandLockOverlayController {
                 for win in exitingWindows {
                     win.orderOut(nil)
                 }
-                let hasOtherVisibleWindow = NSApp.windows.contains { win in
-                    win.isVisible && !exitingWindows.contains(where: { $0 === win }) && win.level == .normal
+                let visibleNormalWindow = NSApp.windows.first { win in
+                    win.isVisible && !exitingWindows.contains(where: { $0 === win }) && win.level == .normal && win.canBecomeKey
                 }
-                if !hasOtherVisibleWindow {
+                if let mainWin = visibleNormalWindow {
+                    mainWin.makeKeyAndOrderFront(nil)
+                } else {
                     appToRestore?.activate()
                 }
                 // Deferred safe teardown prevents SwiftUI NSHostingView release inside an active click handler
@@ -2160,7 +3056,7 @@ public final class StandLockOverlayController {
 
             win.onEscapeKey = { [weak self] in
                 guard let self else { return }
-                if self.module.config.enforcementMode == .gentle {
+                if self.isPomodoroBreak || self.module.config.enforcementMode == .gentle {
                     self.onSkip()
                 }
             }
@@ -2171,6 +3067,7 @@ public final class StandLockOverlayController {
             let rootView = StandLockBreakOverlayView(
                 module: module,
                 isPrimaryDisplay: isPrimary,
+                isPomodoroBreak: isPomodoroBreak,
                 onSkip: onSkip,
                 onSnooze: onSnooze,
                 onNextExercise: onNextExercise
@@ -2215,7 +3112,7 @@ public final class StandLockOverlayController {
                     }
                     return nil
                 }
-                if self.module.config.enforcementMode == .gentle {
+                if self.isPomodoroBreak || self.module.config.enforcementMode == .gentle {
                     Task { @MainActor [weak self] in
                         self?.onSkip()
                     }
@@ -2240,6 +3137,7 @@ public final class StandLockOverlayController {
 private struct StandLockBreakOverlayView: View {
     @ObservedObject var module: StandLockModule
     let isPrimaryDisplay: Bool
+    let isPomodoroBreak: Bool
     let onSkip: () -> Void
     let onSnooze: () -> Void
     let onNextExercise: () -> Void
@@ -2248,34 +3146,59 @@ private struct StandLockBreakOverlayView: View {
     @State private var typedPhrase = ""
 
     private var totalSeconds: Int {
-        max(1, module.config.breakDurationSeconds)
+        if isPomodoroBreak {
+            return max(1, module.config.pomodoroDurationSeconds(for: module.pomodoroPhase))
+        }
+        return max(1, module.config.breakDurationSeconds)
+    }
+
+    private var displayedRemainingSeconds: Int {
+        isPomodoroBreak ? module.pomodoroRemainingSeconds : module.breakRemainingSeconds
     }
 
     private var progress: Double {
-        let remaining = Double(max(0, module.breakRemainingSeconds))
+        let remaining = Double(max(0, displayedRemainingSeconds))
         return min(1.0, max(0.0, 1.0 - remaining / Double(totalSeconds)))
+    }
+
+    private var overlayProgressColor: Color {
+        if isPomodoroBreak {
+            return module.pomodoroPhase == .longBreak
+                ? Color(red: 0.35, green: 0.55, blue: 0.98)
+                : Color(red: 0.18, green: 0.72, blue: 0.48)
+        }
+        return Color(red: 0.231, green: 0.510, blue: 0.965)
+    }
+
+    private var overlaySubtitleText: String {
+        if isPomodoroBreak {
+            let task = module.config.pomodoroTaskLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return task.isEmpty ? "放松片刻，准备进入下一轮专注" : "当前任务：\(task)"
+        }
+        return module.config.customBreakMessage
     }
 
     private var targetConfirmationPhrase: String {
         module.config.effectiveConfirmationPhrase
     }
 
-    private var matchingPrefixCount: Int {
-        let typedChars = Array(typedPhrase.trimmingCharacters(in: .whitespacesAndNewlines))
-        let targetChars = Array(targetConfirmationPhrase)
-        var count = 0
-        for (a, b) in zip(typedChars, targetChars) {
-            if a == b {
-                count += 1
-            } else {
-                break
-            }
-        }
-        return count
+    private var confirmationMatch: StandLockModule.ConfirmationMatchResult {
+        StandLockModule.evaluateConfirmationInput(typedPhrase, target: targetConfirmationPhrase)
     }
 
     private var phraseMatches: Bool {
-        typedPhrase.trimmingCharacters(in: .whitespacesAndNewlines) == targetConfirmationPhrase
+        confirmationMatch.isExactMatch
+    }
+
+    private var confirmationStatusText: String {
+        let match = confirmationMatch
+        if match.isExactMatch {
+            return "已匹配 \(match.targetCount) / \(match.targetCount) 字 · 可点击确认跳过"
+        }
+        if let expected = match.firstMismatchCharacter {
+            return "已匹配 \(match.matchedPrefixCount) / \(match.targetCount) 字（第 \(match.matchedPrefixCount + 1) 字应为「\(expected)」）· 禁止粘贴"
+        }
+        return "已匹配 \(match.matchedPrefixCount) / \(match.targetCount) 字 · 禁止粘贴"
     }
 
     var body: some View {
@@ -2292,10 +3215,14 @@ private struct StandLockBreakOverlayView: View {
 
                 // Top header chip
                 HStack(spacing: 8) {
-                    Image(systemName: "figure.stand")
+                    Image(systemName: isPomodoroBreak ? "timer" : "figure.stand")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("久坐提醒 · \(module.config.enforcementMode.title)")
-                        .font(.system(size: 13, weight: .medium))
+                    Text(
+                        isPomodoroBreak
+                            ? "番茄钟 · \(module.pomodoroPhase.title)"
+                            : "久坐提醒 · \(module.config.enforcementMode.title)"
+                    )
+                    .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(Color.white.opacity(0.75))
                 .padding(.horizontal, 12)
@@ -2306,7 +3233,7 @@ private struct StandLockBreakOverlayView: View {
                 )
 
                 // Large calm tabular-nums countdown
-                Text(StandLockModule.formatCompactBreakCountdown(module.breakRemainingSeconds))
+                Text(StandLockModule.formatCompactBreakCountdown(displayedRemainingSeconds))
                     .font(.system(size: 84, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(Color.white)
                     .contentTransition(.numericText())
@@ -2317,15 +3244,15 @@ private struct StandLockBreakOverlayView: View {
                         Capsule()
                             .fill(Color.white.opacity(0.16))
                         Capsule()
-                            .fill(Color(red: 0.231, green: 0.510, blue: 0.965))
+                            .fill(overlayProgressColor)
                             .frame(width: max(6, geo.size.width * progress))
                             .animation(.linear(duration: 0.9), value: progress)
                     }
                 }
                 .frame(width: 320, height: 6)
 
-                if !module.config.customBreakMessage.isEmpty {
-                    Text(module.config.customBreakMessage)
+                if !overlaySubtitleText.isEmpty {
+                    Text(overlaySubtitleText)
                         .font(.system(size: 15, weight: .regular))
                         .foregroundStyle(Color.white.opacity(0.78))
                         .multilineTextAlignment(.center)
@@ -2413,7 +3340,11 @@ private struct StandLockBreakOverlayView: View {
 
     @ViewBuilder
     private var enforcementControls: some View {
-        switch module.config.enforcementMode {
+        if isPomodoroBreak {
+            Button("跳过本次休息", action: onSkip)
+                .buttonStyle(StandLockOverlayButtonStyle(prominent: true))
+        } else {
+            switch module.config.enforcementMode {
         case .gentle:
             HStack(spacing: 12) {
                 Button("推迟 5 分钟", action: onSnooze)
@@ -2460,8 +3391,9 @@ private struct StandLockBreakOverlayView: View {
                             NoPasteSkipTextField(
                                 text: $typedPhrase,
                                 placeholder: "请手动输入上方 \(target.count) 字确认语…",
-                                onSubmit: {
-                                    if phraseMatches {
+                                onSubmit: { liveText in
+                                    typedPhrase = liveText
+                                    if StandLockModule.evaluateConfirmationInput(liveText, target: target).isExactMatch {
                                         onSkip()
                                     }
                                 }
@@ -2477,7 +3409,7 @@ private struct StandLockBreakOverlayView: View {
                             .disabled(!phraseMatches)
                         }
 
-                        Text("已匹配 \(matchingPrefixCount) / \(target.count) 字 · 禁止粘贴")
+                        Text(confirmationStatusText)
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(phraseMatches ? Color.green.opacity(0.9) : Color.white.opacity(0.58))
 
@@ -2516,17 +3448,22 @@ private struct StandLockBreakOverlayView: View {
                     .fill(Color.white.opacity(0.10))
             )
         }
+        }
     }
 
     private var footerHint: some View {
         Group {
-            switch module.config.enforcementMode {
-            case .gentle:
-                Text("按 ESC 可立即跳过本次休息")
-            case .confirm:
-                Text("手动输入确认语或长按 10 秒可跳过 · 紧急退出 ⌘⌥⇧ESC")
-            case .strict:
-                Text("倒计时结束后自动解锁 · 紧急安全退出 ⌘⌥⇧ESC")
+            if isPomodoroBreak {
+                Text("按 ESC 或点击上方按钮可一键跳过本次休息")
+            } else {
+                switch module.config.enforcementMode {
+                case .gentle:
+                    Text("按 ESC 可立即跳过本次休息")
+                case .confirm:
+                    Text("手动输入确认语或长按 10 秒可跳过 · 紧急退出 ⌘⌥⇧ESC")
+                case .strict:
+                    Text("倒计时结束后自动解锁 · 紧急安全退出 ⌘⌥⇧ESC")
+                }
             }
         }
         .font(.system(size: 11, weight: .regular))
@@ -2636,6 +3573,10 @@ private final class StandLockHoldToSkipNSView: NSView {
         guard isHolding, !hasTriggered else { return }
         let total = max(0.5, duration)
         let elapsed = max(0, CFAbsoluteTimeGetCurrent() - holdStartTime)
+        if elapsed > 0.18 && (NSEvent.pressedMouseButtons & 1) == 0 {
+            cancelHold(draggedOut: false)
+            return
+        }
         progress = CGFloat(min(1.0, elapsed / total))
         remainingSeconds = max(0, total - elapsed)
         needsDisplay = true
@@ -2713,6 +3654,7 @@ private final class StandLockHoldToSkipNSView: NSView {
         let textSize = attrStr.size()
 
         let symConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+            .applying(.init(paletteColors: [.white]))
         let iconImg = NSImage(systemSymbolName: "hand.tap", accessibilityDescription: nil)?
             .withSymbolConfiguration(symConfig)
         let iconW: CGFloat = iconImg != nil ? 15 : 0
@@ -2727,13 +3669,7 @@ private final class StandLockHoldToSkipNSView: NSView {
                 width: 15,
                 height: 15
             )
-            let tinted = icon.copy() as? NSImage ?? icon
-            tinted.isTemplate = false
-            NSGraphicsContext.saveGraphicsState()
             icon.draw(in: iconRect)
-            NSColor.white.set()
-            iconRect.fill(using: .sourceAtop)
-            NSGraphicsContext.restoreGraphicsState()
         }
 
         let textOrigin = NSPoint(
@@ -2764,25 +3700,122 @@ private struct StandLockHoldToSkipButton: NSViewRepresentable {
 
 // MARK: - Anti-Paste AppKit Text Field for Confirmation Phrase
 
-private final class NoPasteFieldEditor: NSTextView {
-    override func paste(_ sender: Any?) {
-        NSSound.beep()
+/// Custom plain-text field editor that strictly blocks clipboard/drag paste while
+/// preserving full Chinese IME (WeType / Pinyin) multi-character composition & commit.
+public final class StandLockNoPasteFieldEditor: NSTextView {
+    public var onLiveTextChanged: ((String) -> Void)?
+
+    public convenience init() {
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        textStorage.addLayoutManager(layoutManager)
+        let textContainer = NSTextContainer(
+            size: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = false
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+        self.init(frame: .zero, textContainer: textContainer)
     }
 
-    override func pasteAsPlainText(_ sender: Any?) {
-        NSSound.beep()
+    public override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        configureForConfirmationInput()
     }
 
-    override func pasteAsRichText(_ sender: Any?) {
-        NSSound.beep()
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureForConfirmationInput()
     }
 
-    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        NSSound.beep()
+    private func configureForConfirmationInput() {
+        isFieldEditor = true
+        isRichText = false
+        importsGraphics = false
+        usesFontPanel = false
+        usesRuler = false
+        allowsUndo = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        unregisterDraggedTypes()
+    }
+
+    private func beepIfInteractive() {
+        if NSApp != nil {
+            NSSound.beep()
+        }
+    }
+
+    private func notifyLiveTextChanged() {
+        onLiveTextChanged?(self.string)
+    }
+
+    public override func insertText(_ string: Any, replacementRange: NSRange) {
+        // NEVER reject multi-character Chinese IME commits (e.g. WeType/Pinyin inserting 2–23 chars at once).
+        super.insertText(string, replacementRange: replacementRange)
+        notifyLiveTextChanged()
+    }
+
+    public override func unmarkText() {
+        super.unmarkText()
+        notifyLiveTextChanged()
+    }
+
+    public override func didChangeText() {
+        super.didChangeText()
+        notifyLiveTextChanged()
+    }
+
+    public override func paste(_ sender: Any?) {
+        beepIfInteractive()
+    }
+
+    public override func pasteAsPlainText(_ sender: Any?) {
+        beepIfInteractive()
+    }
+
+    public override func pasteAsRichText(_ sender: Any?) {
+        beepIfInteractive()
+    }
+
+    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        beepIfInteractive()
         return false
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    public override func readSelection(from pboard: NSPasteboard) -> Bool {
+        beepIfInteractive()
+        return false
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        []
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        beepIfInteractive()
+        return false
+    }
+
+    public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        let blocked: Set<Selector> = [
+            #selector(NSText.paste(_:)),
+            #selector(NSTextView.pasteAsPlainText(_:)),
+            #selector(NSTextView.pasteAsRichText(_:))
+        ]
+        if let action = item.action, blocked.contains(action) {
+            return false
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
         guard let menu = super.menu(for: event) else { return nil }
         let blocked: Set<Selector> = [
             #selector(NSText.paste(_:)),
@@ -2799,10 +3832,22 @@ private final class NoPasteFieldEditor: NSTextView {
 }
 
 private final class NoPasteNSTextField: NSTextField {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        unregisterDraggedTypes()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        unregisterDraggedTypes()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if mods.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
-            NSSound.beep()
+            if NSApp != nil {
+                NSSound.beep()
+            }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -2812,7 +3857,7 @@ private final class NoPasteNSTextField: NSTextField {
 private struct NoPasteSkipTextField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
-    let onSubmit: () -> Void
+    let onSubmit: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -2835,24 +3880,103 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
 
     func updateNSView(_ nsView: NoPasteNSTextField, context: Context) {
         context.coordinator.parent = self
-        nsView.placeholderString = placeholder
-        if nsView.stringValue != text,
-           (nsView.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+
+        if !context.coordinator.didRequestInitialFocus, let win = nsView.window {
+            context.coordinator.didRequestInitialFocus = true
+            DispatchQueue.main.async {
+                if win.firstResponder == nil || win.firstResponder === win {
+                    win.makeFirstResponder(nsView)
+                }
+            }
+        }
+
+        // Attach live editor callback & NEVER clobber active user editing during 1 Hz countdown ticks.
+        if let editor = nsView.currentEditor() as? StandLockNoPasteFieldEditor {
+            context.coordinator.bind(editor: editor)
+            if !editor.hasMarkedText() {
+                let liveText = editor.string
+                if liveText != text {
+                    DispatchQueue.main.async {
+                        if self.text != liveText {
+                            self.text = liveText
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if let editor = nsView.currentEditor() as? NSTextView {
+            if !editor.hasMarkedText() {
+                let liveText = editor.string
+                if liveText != text {
+                    DispatchQueue.main.async {
+                        if self.text != liveText {
+                            self.text = liveText
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if nsView.stringValue != text {
             nsView.stringValue = text
         }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: NoPasteSkipTextField
+        var didRequestInitialFocus: Bool = false
 
         init(_ parent: NoPasteSkipTextField) {
             self.parent = parent
         }
 
+        func bind(editor: StandLockNoPasteFieldEditor) {
+            editor.onLiveTextChanged = { [weak self] liveString in
+                self?.syncText(liveString)
+            }
+        }
+
+        private func syncText(_ liveString: String) {
+            if parent.text != liveString {
+                parent.text = liveString
+            }
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if let editor = obj.userInfo?["NSFieldEditor"] as? StandLockNoPasteFieldEditor {
+                bind(editor: editor)
+                syncText(editor.string)
+            } else if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
+                syncText(editor.string)
+            }
+        }
+
         func controlTextDidChange(_ obj: Notification) {
-            guard let field = obj.object as? NSTextField else { return }
-            if parent.text != field.stringValue {
-                parent.text = field.stringValue
+            if let editor = obj.userInfo?["NSFieldEditor"] as? StandLockNoPasteFieldEditor {
+                bind(editor: editor)
+                syncText(editor.string)
+                return
+            }
+            if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
+                syncText(editor.string)
+                return
+            }
+            if let field = obj.object as? NSTextField {
+                syncText(field.stringValue)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
+                syncText(editor.string)
+            } else if let field = obj.object as? NSTextField {
+                syncText(field.stringValue)
             }
         }
 
@@ -2861,7 +3985,9 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
                 if textView.hasMarkedText() {
                     return false
                 }
-                parent.onSubmit()
+                let live = textView.string
+                syncText(live)
+                parent.onSubmit(live)
                 return true
             }
             return false

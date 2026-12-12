@@ -94,6 +94,18 @@ struct KKToolUnitTests {
         testQuickShortcutsModule(tempRoot: tempRoot)
         testAppUpdaterAndSettingsDefaults(tempRoot: tempRoot)
 
+        // Wave 7 Multi-Module Upgrade Regressions (Capture Mosaic/QR, Wallpaper Default, MenuBar 15 Metrics, StandLock Pomodoro)
+        testWave7CaptureMosaicAndQR()
+        testWave7WallpaperDefaultNewest()
+        testWave7MenuBarCustomIconAnd7Metrics()
+        testWave7StandLockPomodoro(tempRoot: tempRoot)
+        testWave7FanlessDeviceDetection(tempRoot: tempRoot)
+
+        // Wave 8 Polish Regressions (StandLock Chinese IME + Anti-Paste, Repeated Pause/Break/Reset Cycles, MenuBar Mode Switch)
+        testWave8StandLockIMEConfirmationAndAntiPaste()
+        testWave8StandLockRepeatedControlsAndBreakCycles(tempRoot: tempRoot)
+        testWave8MenuBarStandLockPomodoroModeSwitching(tempRoot: tempRoot)
+
         print("=== Summary: \(passedCount) passed, \(failedMessages.count) failed ===")
         if !failedMessages.isEmpty {
             exit(1)
@@ -2191,6 +2203,40 @@ struct KKToolUnitTests {
             expectEqual(reloaded.stats.bestStreakDays, 2, "Reloaded StandLockModule preserves bestStreakDays from standlock_stats.json")
             expectEqual(reloaded.stats.totalCompleted, 3, "Reloaded StandLockModule preserves totalCompleted == 3")
         }
+
+        // Voice input / IME / dictation process filtering vs dedicated meeting apps
+        expect(
+            StandLockModule.isVoiceInputOrDictationProcess(bundleID: "com.tencent.inputmethod.wetype"),
+            "WeType voice input IME is ignored by call detection"
+        )
+        expect(
+            StandLockModule.isVoiceInputOrDictationProcess(bundleID: "local.kkvoice.app"),
+            "Voice dictation app (kkvoice) is ignored by call detection"
+        )
+        expect(
+            StandLockModule.isVoiceInputOrDictationProcess(bundleID: "com.apple.CoreSpeech"),
+            "macOS CoreSpeech dictation is ignored by call detection"
+        )
+        expect(
+            StandLockModule.isVoiceInputOrDictationProcess(bundleID: "com.example.custom", bundlePath: "/Library/Input Methods/CustomIME.app"),
+            "Any app inside /Input Methods/ is ignored by call detection"
+        )
+        expect(
+            !StandLockModule.isVoiceInputOrDictationProcess(bundleID: "com.tencent.meeting"),
+            "Tencent Meeting is NOT filtered out as voice input"
+        )
+        expect(
+            StandLockModule.isDedicatedMeetingProcess(bundleID: "com.tencent.meeting"),
+            "Tencent Meeting is recognized as dedicated meeting app"
+        )
+        expect(
+            StandLockModule.isDedicatedMeetingProcess(bundleID: "us.zoom.xos"),
+            "Zoom is recognized as dedicated meeting app"
+        )
+        expect(
+            StandLockModule.isDedicatedMeetingProcess(bundleID: "com.apple.avconferenced"),
+            "FaceTime / avconferenced is recognized as dedicated meeting app"
+        )
     }
 
     // 21. Wave 6 — Wallpaper Regression Tests (pap.er GraphQL, orientation selection, favorites persistence, WebP->JPEG)
@@ -2895,6 +2941,33 @@ struct KKToolUnitTests {
             expect(false, "GitHub API parser returned nil on valid release JSON")
         }
 
+        // GitHub Releases API prefers direct-download .dmg over .zip
+        let ghDMGJSON = """
+        {
+          "tag_name": "v1.9.0",
+          "published_at": "2026-12-21T00:00:00Z",
+          "body": "DMG release",
+          "assets": [
+            {
+              "name": "kkTools-v1.9.0-arm64.zip",
+              "size": 111111,
+              "browser_download_url": "https://github.com/intelKANG/kkTools/releases/download/v1.9.0/kkTools-v1.9.0-arm64.zip"
+            },
+            {
+              "name": "kkTools-v1.9.0-arm64.dmg",
+              "size": 222222,
+              "browser_download_url": "https://github.com/intelKANG/kkTools/releases/download/v1.9.0/kkTools-v1.9.0-arm64.dmg"
+            }
+          ]
+        }
+        """
+        if let dmgParsed = AppUpdater.parseManifestData(Data(ghDMGJSON.utf8), isGitHubAPI: true) {
+            expectEqual(dmgParsed.assetName, "kkTools-v1.9.0-arm64.dmg", "GitHub API parser prefers .dmg asset over .zip")
+            expectEqual(dmgParsed.sizeBytes, 222222, "GitHub API parser extracts .dmg size")
+        } else {
+            expect(false, "GitHub API parser returned nil on .dmg release JSON")
+        }
+
         // SHA-256 streaming helper check ("hello" -> 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824)
         let hashFile = tempRoot.appendingPathComponent("sha_test.bin")
         try? Data("hello".utf8).write(to: hashFile)
@@ -2904,5 +2977,663 @@ struct KKToolUnitTests {
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
             "AppUpdater.sha256Hex matches canonical SHA-256 digest"
         )
+    }
+
+    // 28. Wave 7 — Capture Mosaic Styles (pixelate / frostedGlass) & OCR/QR Toolbar Split Migration
+    static func testWave7CaptureMosaicAndQR() {
+        // High-contrast checkerboard image so pixelate & frostedGlass produce measurable pixel changes
+        func makeCheckerboardCGImage(width: Int, height: Int, tileSize: Int = 8) -> CGImage {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let isDark = ((x / tileSize) + (y / tileSize)) % 2 == 0
+                    let offset = (y * width + x) * 4
+                    pixels[offset] = isDark ? 20 : 240
+                    pixels[offset + 1] = isDark ? 60 : 220
+                    pixels[offset + 2] = isDark ? 190 : 30
+                    pixels[offset + 3] = 255
+                }
+            }
+            let ctx = CGContext(
+                data: &pixels,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            return ctx.makeImage()!
+        }
+
+        func rgbaBytes(of image: CGImage) -> [UInt8] {
+            let w = image.width
+            let h = image.height
+            let cs = CGColorSpaceCreateDeviceRGB()
+            var buf = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &buf,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return buf
+        }
+
+        func differingPixels(_ a: [UInt8], _ b: [UInt8]) -> Int {
+            guard a.count == b.count else { return max(a.count, b.count) }
+            var diff = 0
+            for i in stride(from: 0, to: a.count, by: 4) {
+                let dr = abs(Int(a[i]) - Int(b[i]))
+                let dg = abs(Int(a[i + 1]) - Int(b[i + 1]))
+                let db = abs(Int(a[i + 2]) - Int(b[i + 2]))
+                if dr + dg + db > 12 {
+                    diff += 1
+                }
+            }
+            return diff
+        }
+
+        let source = makeCheckerboardCGImage(width: 240, height: 180)
+        let sourceBytes = rgbaBytes(of: source)
+
+        let pixelateAnn = CaptureAnnotation(
+            tool: .mosaic,
+            start: CGPoint(x: 0.1, y: 0.1),
+            end: CGPoint(x: 0.9, y: 0.9),
+            lineWidth: 3.0,
+            mosaicStyle: .pixelate
+        )
+        let frostedAnn = CaptureAnnotation(
+            tool: .mosaic,
+            start: CGPoint(x: 0.1, y: 0.1),
+            end: CGPoint(x: 0.9, y: 0.9),
+            lineWidth: 3.0,
+            mosaicStyle: .frostedGlass
+        )
+
+        let pixelateOut = CaptureRenderer.composite(annotations: [pixelateAnn], onto: source, pixelScale: 2.0)
+        let frostedOut = CaptureRenderer.composite(annotations: [frostedAnn], onto: source, pixelScale: 2.0)
+
+        expectEqual(pixelateOut.width, 240, "Pixelate mosaic output preserves width")
+        expectEqual(pixelateOut.height, 180, "Pixelate mosaic output preserves height")
+        expectEqual(frostedOut.width, 240, "Frosted glass mosaic output preserves width")
+        expectEqual(frostedOut.height, 180, "Frosted glass mosaic output preserves height")
+
+        let pixBytes = rgbaBytes(of: pixelateOut)
+        let frostBytes = rgbaBytes(of: frostedOut)
+        let pixDiff = differingPixels(sourceBytes, pixBytes)
+        let frostDiff = differingPixels(sourceBytes, frostBytes)
+        let styleDiff = differingPixels(pixBytes, frostBytes)
+
+        expect(pixDiff > 1000, "CaptureMosaicStyle.pixelate modifies pixels significantly vs source (diff=\(pixDiff))")
+        expect(frostDiff > 1000, "CaptureMosaicStyle.frostedGlass modifies pixels significantly vs source (diff=\(frostDiff))")
+        expect(styleDiff > 500, "Pixelate and frostedGlass render distinctly different outputs (diff=\(styleDiff))")
+
+        // Default toolbar placements for split .ocr & .qr
+        expectEqual(CaptureToolbarItemID.ocr.defaultPlacement, .toolbar, "CaptureToolbarItemID.ocr defaults to .toolbar")
+        expectEqual(CaptureToolbarItemID.qr.defaultPlacement, .toolbar, "CaptureToolbarItemID.qr defaults to .toolbar")
+        let defaultCfg = CaptureConfig()
+        expectEqual(defaultCfg.placement(for: .ocr), .toolbar, "Default CaptureConfig places .ocr on .toolbar")
+        expectEqual(defaultCfg.placement(for: .qr), .toolbar, "Default CaptureConfig places .qr on .toolbar")
+        expectEqual(defaultCfg.defaultMosaicStyle, .pixelate, "Default CaptureConfig.defaultMosaicStyle is .pixelate")
+
+        // Legacy JSON migration: "ocrQR": "menu" -> "ocr": .menu, "qr": .toolbar, "ocrQR" removed
+        let legacyCaptureJSON = """
+        {
+          "defaultMosaicStyle": "frostedGlass",
+          "toolPlacements": {
+            "ocrQR": "menu",
+            "pin": "menu"
+          }
+        }
+        """
+        if let migrated = try? JSONDecoder().decode(CaptureConfig.self, from: Data(legacyCaptureJSON.utf8)) {
+            expectEqual(migrated.defaultMosaicStyle, .frostedGlass, "CaptureConfig decodes defaultMosaicStyle == .frostedGlass")
+            expectEqual(migrated.placement(for: .ocr), .menu, "Legacy 'ocrQR': 'menu' migrates to .ocr == .menu")
+            expectEqual(migrated.placement(for: .qr), .toolbar, "Legacy migration ensures new .qr defaults to .toolbar")
+            expectEqual(migrated.placement(for: .pin), .menu, "Other custom placements remain intact")
+            expect(migrated.toolPlacements["ocrQR"] == nil, "Legacy 'ocrQR' key is pruned after migration")
+        } else {
+            expect(false, "Legacy CaptureConfig JSON migration decode failed")
+        }
+    }
+
+    // 29. Wave 7 — Wallpaper Default Category (.newest first & initial selectedCategory)
+    static func testWave7WallpaperDefaultNewest() {
+        expectEqual(WallpaperCategory.allCases.first, .newest, "WallpaperCategory.allCases.first must be .newest")
+        MainActor.assumeIsolated {
+            let wp = WallpaperModule()
+            expectEqual(wp.selectedCategory, .newest, "Freshly initialized WallpaperModule defaults selectedCategory to .newest")
+        }
+    }
+
+    // 30. Wave 7 — MenuBarConfig Custom Icon Styles & 7 New Metrics Formatting
+    static func testWave7MenuBarCustomIconAnd7Metrics() {
+        var cfg = MenuBarConfig.makeDefault()
+        cfg.iconStyle = "customText"
+        cfg.customSymbolName = "bolt.fill"
+        cfg.customMonogramText = "KANG99" // should sanitize/clip to 4 chars on normalized() or init
+
+        if let data = try? JSONEncoder().encode(cfg),
+           let decoded = try? JSONDecoder().decode(MenuBarConfig.self, from: data) {
+            expectEqual(decoded.iconStyle, "customText", "MenuBarConfig round-trips iconStyle == 'customText'")
+            expectEqual(decoded.showAppIcon, true, "customText style keeps showAppIcon == true")
+            expectEqual(decoded.customSymbolName, "bolt.fill", "MenuBarConfig round-trips customSymbolName")
+            expectEqual(decoded.customMonogramText, "KANG", "MenuBarConfig clips customMonogramText to 4 characters")
+        } else {
+            expect(false, "MenuBarConfig custom icon JSON round-trip failed")
+        }
+
+        // Empty custom inputs fall back to defaults
+        let fallbackJSON = #"{"iconStyle":"sfSymbol","customSymbolName":"  ","customMonogramText":"   "}"#
+        if let decodedFallback = try? JSONDecoder().decode(MenuBarConfig.self, from: Data(fallbackJSON.utf8)) {
+            expectEqual(decodedFallback.customSymbolName, MenuBarConfig.defaultSymbolName, "Blank customSymbolName falls back to default")
+            expectEqual(decodedFallback.customMonogramText, MenuBarConfig.defaultMonogramText, "Blank customMonogramText falls back to 'kk'")
+        } else {
+            expect(false, "MenuBarConfig fallback decode failed")
+        }
+
+        // 7 new metrics: cpuUsage, memoryUsage, battery, ssdTemp, systemPower, todayTraffic, listeningPorts
+        var allNewCfg = MenuBarConfig(
+            showAppIcon: true,
+            iconStyle: "monogram",
+            items: MenuBarConfig.defaultItems(enabledSet: [
+                MenuBarMetricID.cpuUsage,
+                MenuBarMetricID.memoryUsage,
+                MenuBarMetricID.battery,
+                MenuBarMetricID.ssdTemp,
+                MenuBarMetricID.systemPower,
+                MenuBarMetricID.todayTraffic,
+                MenuBarMetricID.listeningPorts,
+                MenuBarMetricID.cpuTemp, // enable second temp so SSD label ("SSD 41 °C" / "S41°") is exercised
+                MenuBarMetricID.standlock
+            ]),
+            separator: " · ",
+            compactFormat: false,
+            showIconsInMetrics: false
+        )
+        let values = MenuBarMetricValues(
+            cpuTempC: 54.0,
+            standLockCountdownText: "专注 24:30",
+            cpuUsagePercent: 28.4,
+            memoryUsagePercent: 63.6,
+            batteryPercent: 85,
+            batteryCharging: true,
+            ssdTempC: 41.0,
+            systemPowerWatts: 18.4,
+            todayRxBytes: 1_500_000_000,
+            todayTxBytes: 500_000_000,
+            listeningPortCount: 9,
+            standLockIsPomodoro: true
+        )
+
+        let stdRendered = MenuBarFormatter.renderPlainText(config: allNewCfg, values: values)
+        expect(stdRendered.contains("CPU 28%"), "Standard cpuUsage renders 'CPU 28%', got: \(stdRendered)")
+        expect(stdRendered.contains("内存 64%"), "Standard memoryUsage renders '内存 64%', got: \(stdRendered)")
+        expect(stdRendered.contains("⚡85%"), "Standard charging battery renders '⚡85%', got: \(stdRendered)")
+        expect(stdRendered.contains("SSD 41 °C"), "Standard ssdTemp renders 'SSD 41 °C', got: \(stdRendered)")
+        expect(stdRendered.contains("18.4 W"), "Standard systemPower renders '18.4 W', got: \(stdRendered)")
+        expect(stdRendered.contains("GB") || stdRendered.contains("MB"), "Standard todayTraffic renders formatted size, got: \(stdRendered)")
+        expect(stdRendered.contains("9 端口"), "Standard listeningPorts renders '9 端口', got: \(stdRendered)")
+        expect(stdRendered.contains("专注 24:30"), "Pomodoro countdown text rendered in standlock slot, got: \(stdRendered)")
+
+        let stdSegments = MenuBarFormatter.renderSegments(config: allNewCfg, values: values)
+        let standSeg = stdSegments.first(where: { $0.id == MenuBarMetricID.standlock })
+        expectEqual(standSeg?.symbolName, "timer", "Pomodoro mode uses 'timer' SF Symbol in MenuBarFormatter")
+
+        // Compact format checks
+        allNewCfg.compactFormat = true
+        let compactRendered = MenuBarFormatter.renderPlainText(config: allNewCfg, values: values)
+        expect(compactRendered.contains("C28%"), "Compact cpuUsage renders 'C28%', got: \(compactRendered)")
+        expect(compactRendered.contains("M64%"), "Compact memoryUsage renders 'M64%', got: \(compactRendered)")
+        expect(compactRendered.contains("S41°"), "Compact ssdTemp renders 'S41°', got: \(compactRendered)")
+        expect(compactRendered.contains("18W"), "Compact systemPower renders '18W', got: \(compactRendered)")
+        expect(compactRendered.contains("1.9G"), "Compact todayTraffic renders '1.9G', got: \(compactRendered)")
+        expect(compactRendered.contains("P9"), "Compact listeningPorts renders 'P9', got: \(compactRendered)")
+    }
+
+    // 31. Wave 7 — StandLock Pomodoro Mode (Switch, Play/Pause/Skip, 4-Round Cycle -> Long Break, No Idle Auto-Reset, Stats Persistence & MenuBar Text)
+    static func testWave7StandLockPomodoro(tempRoot: URL) {
+        let storageDir = tempRoot.appendingPathComponent("standlock_pomodoro_unit", isDirectory: true)
+        MainActor.assumeIsolated {
+            let mod = StandLockModule(storageDirectory: storageDir)
+            mod.start()
+            defer { mod.stop() }
+
+            // Verify default Pomodoro preferences (auto-start breaks + break overlay enabled by default)
+            let freshDefaults = StandLockConfig()
+            expect(freshDefaults.pomodoroAutoStartBreaks, "Fresh StandLockConfig enables pomodoroAutoStartBreaks by default")
+            expect(freshDefaults.pomodoroUseBreakOverlay, "Fresh StandLockConfig enables pomodoroUseBreakOverlay by default")
+            expect(!freshDefaults.pomodoroAutoStartNextFocus, "Fresh StandLockConfig keeps pomodoroAutoStartNextFocus off by default")
+            expectEqual(freshDefaults.pomodoroPreferencesVersion, StandLockConfig.currentPomodoroPreferencesVersion, "Fresh StandLockConfig has current pomodoroPreferencesVersion")
+
+            // Legacy v1 JSON (no pomodoroPreferencesVersion) migrates auto-start breaks & break overlay to true once
+            let legacyJSON = Data(#"{"workMode":"pomodoro","pomodoroAutoStartBreaks":false,"pomodoroUseBreakOverlay":false}"#.utf8)
+            if let migrated = try? JSONDecoder().decode(StandLockConfig.self, from: legacyJSON) {
+                expect(migrated.pomodoroAutoStartBreaks, "Legacy v1 config migrates pomodoroAutoStartBreaks to true")
+                expect(migrated.pomodoroUseBreakOverlay, "Legacy v1 config migrates pomodoroUseBreakOverlay to true")
+                expectEqual(migrated.pomodoroPreferencesVersion, StandLockConfig.currentPomodoroPreferencesVersion, "Legacy v1 config bumps pomodoroPreferencesVersion")
+            } else {
+                expect(false, "Failed to decode legacy v1 StandLockConfig JSON")
+            }
+
+            // v2 JSON with explicit false preserves user's manual opt-out
+            let v2OptOutJSON = Data(#"{"workMode":"pomodoro","pomodoroAutoStartBreaks":false,"pomodoroUseBreakOverlay":false,"pomodoroPreferencesVersion":2}"#.utf8)
+            if let v2Decoded = try? JSONDecoder().decode(StandLockConfig.self, from: v2OptOutJSON) {
+                expect(!v2Decoded.pomodoroAutoStartBreaks, "v2 config preserves explicit pomodoroAutoStartBreaks == false")
+                expect(!v2Decoded.pomodoroUseBreakOverlay, "v2 config preserves explicit pomodoroUseBreakOverlay == false")
+            } else {
+                expect(false, "Failed to decode v2 StandLockConfig JSON")
+            }
+
+            // Configure deterministic Pomodoro parameters (no sound / no full-screen overlay during unit tests)
+            var cfg = mod.config
+            cfg.playChimeSound = false
+            cfg.pomodoroUseBreakOverlay = false
+            cfg.pomodoroAutoStartBreaks = false
+            cfg.pomodoroAutoStartNextFocus = false
+            cfg.pomodoroFocusMinutes = 25
+            cfg.pomodoroShortBreakMinutes = 5
+            cfg.pomodoroLongBreakMinutes = 15
+            cfg.pomodoroRoundsBeforeLongBreak = 4
+            mod.config = cfg
+
+            expectEqual(mod.config.workMode, .standLock, "StandLockModule defaults workMode to .standLock")
+            expect(!mod.isPomodoroMode, "isPomodoroMode is false initially")
+
+            // Switch to Pomodoro mode
+            mod.switchWorkMode(to: .pomodoro)
+            expect(mod.isPomodoroMode, "switchWorkMode(.pomodoro) activates Pomodoro mode")
+            expectEqual(mod.pomodoroPhase, .focus, "Pomodoro starts in .focus phase")
+            expectEqual(mod.pomodoroRunState, .idle, "Pomodoro starts in .idle waiting for manual start")
+            expectEqual(mod.menuBarCountdownText, "番茄待机", "Idle Pomodoro menuBarCountdownText is '番茄待机'")
+
+            // Manual start -> running -> advance 10s -> pause -> resume -> skip
+            mod.startOrResumePomodoro()
+            expectEqual(mod.pomodoroRunState, .running, "startOrResumePomodoro enters .running")
+            expectEqual(mod.menuBarCountdownText, "专注 25:00", "Running focus menuBarCountdownText starts at '专注 25:00'")
+
+            mod.advancePomodoroForTesting(seconds: 10)
+            expectEqual(mod.pomodoroRemainingSeconds, 25 * 60 - 10, "advancePomodoroForTesting decrements remaining seconds accurately")
+            expectEqual(mod.menuBarCountdownText, "专注 24:50", "Running focus menuBarCountdownText updates to '专注 24:50'")
+
+            // Idle auto-credit MUST NOT reset Pomodoro countdown
+            let idleTriggered = mod.evaluateIdleAutoCreditForTesting(idleSeconds: 600, screenLocked: false)
+            expect(!idleTriggered, "Pomodoro mode never triggers idle auto-credit reset")
+            expectEqual(mod.pomodoroRemainingSeconds, 25 * 60 - 10, "Pomodoro remaining seconds remain untouched after idle check")
+
+            // Pause
+            mod.pausePomodoro()
+            expectEqual(mod.pomodoroRunState, .paused, "pausePomodoro enters .paused")
+            expectEqual(mod.menuBarCountdownText, "暂停 24:50", "Paused Pomodoro menuBarCountdownText is '暂停 24:50'")
+
+            // Skip focus -> shortBreak (awaitingNextPhase since autoStartBreaks == false) -> skip back to focus
+            mod.skipPomodoroPhase()
+            expectEqual(mod.pomodoroPhase, .shortBreak, "Skipping focus transitions to .shortBreak")
+            expectEqual(mod.pomodoroRunState, .awaitingNextPhase, "With autoStartBreaks=false, skipped focus awaits user start")
+            expectEqual(mod.menuBarCountdownText, "待短休", "Awaiting shortBreak menuBarCountdownText is '待短休'")
+            expectEqual(mod.stats.todayPomodoros, 0, "Skipping focus does NOT increment todayPomodoros")
+
+            mod.skipPomodoroPhase()
+            expectEqual(mod.pomodoroPhase, .focus, "Skipping shortBreak returns to .focus")
+            expectEqual(mod.pomodoroRunState, .awaitingNextPhase, "With autoStartNextFocus=false, skipped break awaits next focus")
+            expectEqual(mod.menuBarCountdownText, "待专注", "Awaiting focus menuBarCountdownText is '待专注'")
+
+            // Reset cycle and run all 4 full focus rounds -> shortBreak (x3) -> longBreak (round 4) -> reset cycle
+            mod.resetPomodoroCycle()
+            expectEqual(mod.pomodoroRunState, .idle, "resetPomodoroCycle returns to .idle")
+            expectEqual(mod.pomodoroCompletedRoundsInCycle, 0, "resetPomodoroCycle zeroes completed rounds")
+
+            for round in 1...4 {
+                mod.startOrResumePomodoro()
+                expectEqual(mod.pomodoroPhase, .focus, "Round \(round) begins in .focus")
+                mod.advancePomodoroForTesting(seconds: 25 * 60)
+                expectEqual(mod.stats.todayPomodoros, round, "Completing round \(round) increments todayPomodoros to \(round)")
+                expectEqual(mod.pomodoroCompletedRoundsInCycle, round, "Completed rounds in cycle equals \(round)")
+
+                if round < 4 {
+                    expectEqual(mod.pomodoroPhase, .shortBreak, "Round \(round) transitions to .shortBreak")
+                    expectEqual(mod.pomodoroRunState, .awaitingNextPhase, "Round \(round) waits before starting shortBreak")
+                    mod.startOrResumePomodoro()
+                    expectEqual(mod.menuBarCountdownText, "短休 5:00", "Running shortBreak menuBarCountdownText is '短休 5:00'")
+                    mod.advancePomodoroForTesting(seconds: 5 * 60)
+                    expectEqual(mod.pomodoroPhase, .focus, "Finished shortBreak transitions back to .focus")
+                } else {
+                    expectEqual(mod.pomodoroPhase, .longBreak, "Completing 4th focus round enters .longBreak")
+                    expectEqual(mod.menuBarCountdownText, "待长休", "Awaiting longBreak menuBarCountdownText is '待长休'")
+                    mod.startOrResumePomodoro()
+                    expectEqual(mod.menuBarCountdownText, "长休 15:00", "Running longBreak menuBarCountdownText is '长休 15:00'")
+                    mod.advancePomodoroForTesting(seconds: 15 * 60)
+                    expectEqual(mod.pomodoroPhase, .focus, "Completing longBreak returns to .focus")
+                    expectEqual(mod.pomodoroCompletedRoundsInCycle, 0, "Completing longBreak resets cycle round counter to 0")
+                }
+            }
+
+            expectEqual(mod.stats.todayPomodoros, 4, "4 completed focus rounds yield todayPomodoros == 4")
+            expectEqual(mod.stats.totalPomodoros, 4, "4 completed focus rounds yield totalPomodoros == 4")
+            expectEqual(mod.stats.todayFocusSeconds, 4 * 25 * 60, "todayFocusSeconds accumulates 4 * 25min")
+
+            // Verify JSON persistence across reload
+            let reloaded = StandLockModule(storageDirectory: storageDir)
+            expectEqual(reloaded.config.workMode, .pomodoro, "Reloaded StandLockModule preserves workMode == .pomodoro")
+            expectEqual(reloaded.stats.todayPomodoros, 4, "Reloaded StandLockModule preserves todayPomodoros == 4")
+            expectEqual(reloaded.stats.totalPomodoros, 4, "Reloaded StandLockModule preserves totalPomodoros == 4")
+            expectEqual(reloaded.stats.todayFocusSeconds, 4 * 25 * 60, "Reloaded StandLockModule preserves todayFocusSeconds")
+        }
+    }
+
+    // 32. Wave 7 — Fanless Mac Automatic Detection & Auto-Disable Thermal/Fan Control
+    static func testWave7FanlessDeviceDetection(tempRoot: URL) {
+        let model = ThermalFanModule.currentHardwareModel()
+        expect(!model.isEmpty, "currentHardwareModel() returns non-empty sysctl hw.model (\(model))")
+
+        // Known fanless models (Apple Silicon MacBook Air & 12-inch Retina MacBook)
+        for fanless in ["MacBookAir10,1", "Mac14,2", "Mac14,15", "Mac15,12", "Mac15,13", "Mac16,12", "Mac16,13", "MacBook8,1", "MacBook9,1", "MacBook10,1"] {
+            expect(ThermalFanModule.isKnownFanlessMacModel(fanless), "\(fanless) recognized as fanless Mac")
+        }
+        // Known fanned models
+        for fanned in ["MacBookPro18,1", "Mac14,10", "Mac15,6", "MacBookAir9,1", "Macmini9,1", "MacStudio1,1"] {
+            expect(!ThermalFanModule.isKnownFanlessMacModel(fanned), "\(fanned) recognized as fanned Mac")
+        }
+
+        // Deterministic SMC & model fallback resolution
+        expect(!ThermalFanModule.detectDeviceHasPhysicalFans(smcFanCount: 0, hardwareModel: "MacBookPro18,1"), "SMC fanCount == 0 always reports fanless")
+        expect(ThermalFanModule.detectDeviceHasPhysicalFans(smcFanCount: 2, hardwareModel: "Mac14,2"), "SMC fanCount == 2 always reports physical fans present")
+        expect(!ThermalFanModule.detectDeviceHasPhysicalFans(smcFanCount: nil, hardwareModel: "Mac14,2"), "Fallback model Mac14,2 reports fanless")
+        expect(ThermalFanModule.detectDeviceHasPhysicalFans(smcFanCount: nil, hardwareModel: "MacBookPro18,1"), "Fallback model MacBookPro18,1 reports physical fans")
+
+        MainActor.assumeIsolated {
+            let prevOverride = ThermalFanModule.hardwareFanSupportOverrideForTesting
+            defer {
+                ThermalFanModule.hardwareFanSupportOverrideForTesting = prevOverride
+                ThermalFanModule.resetHardwareFanSupportCacheForTesting()
+            }
+
+            ThermalFanModule.hardwareFanSupportOverrideForTesting = false
+            expect(!ThermalFanModule.deviceSupportsFanControl, "deviceSupportsFanControl respects false override")
+
+            let cfgURL = tempRoot.appendingPathComponent("fanless_settings.json")
+            let finderURL = tempRoot.appendingPathComponent("fanless_finder.json")
+            let store = SettingsStore(configURL: cfgURL, finderMirrorURL: finderURL)
+            store.mcpEnabled = false
+            store.enabledModules.insert(KKModuleID.thermal)
+
+            let hk = HotkeyManager()
+            let mcp = MCPServer()
+            let reg = ModuleRegistry(settings: store, hotkeyManager: hk, mcpServer: mcp)
+            let thermal = ThermalFanModule()
+            reg.register(thermal)
+
+            reg.startAllEnabled()
+            defer { reg.stopAll() }
+
+            expect(!thermal.isRunning, "Fanless device never starts ThermalFanModule on startAllEnabled()")
+            expect(!store.enabledModules.contains(KKModuleID.thermal), "Fanless device removes thermal from enabledModules on startAllEnabled()")
+            expect(!reg.isModuleEnabled(KKModuleID.thermal), "isModuleEnabled(thermal) returns false on fanless device")
+
+            // Attempt to re-enable thermal manually -> must be rejected
+            reg.setModuleEnabled(KKModuleID.thermal, enabled: true)
+            expect(!thermal.isRunning, "setModuleEnabled(thermal, true) refused on fanless device")
+            expect(!store.enabledModules.contains(KKModuleID.thermal), "enabledModules keeps thermal excluded after manual enable attempt")
+
+            // Right-click menu marks thermal as disabled with fanless label
+            let controller = MenuBarController(
+                onOpenDashboard: { _ in },
+                onOpenMenuBarSettings: {},
+                onToggleClipboardPanel: {},
+                onQuit: {}
+            )
+            let menu = controller.buildRightClickMenu()
+            if let thermalItem = menu.items.first(where: { ($0.representedObject as? String) == KKModuleID.thermal }) {
+                expectEqual(thermalItem.state, .off, "Fanless right-click menu item state is .off")
+                expect(!thermalItem.isEnabled, "Fanless right-click menu item is disabled")
+                expect(thermalItem.title.contains("无风扇"), "Fanless right-click menu item displays fanless label, got: \(thermalItem.title)")
+            } else {
+                expect(false, "Could not find thermal item in right-click menu")
+            }
+
+            // Flip override back to true -> deviceSupportsFanControl becomes true
+            ThermalFanModule.hardwareFanSupportOverrideForTesting = true
+            expect(ThermalFanModule.deviceSupportsFanControl, "deviceSupportsFanControl respects true override")
+        }
+    }
+
+    // 33. Wave 8 — StandLock Confirmation Phrase Chinese IME Multi-Char Commits & Strict Anti-Paste
+    static func testWave8StandLockIMEConfirmationAndAntiPaste() {
+        MainActor.assumeIsolated {
+            let target = StandLockConfig.defaultConfirmationPhrase
+            expectEqual(target.count, 23, "Default confirmation phrase has 23 Chinese characters")
+
+            let editor = StandLockNoPasteFieldEditor()
+            var liveEvents: [String] = []
+            editor.onLiveTextChanged = { liveEvents.append($0) }
+
+            // Multi-character Chinese IME commits (2–10 chars inserted at once, simulating WeType/Pinyin)
+            let imeChunks = ["我确认现在", "有紧急事项必须", "立即处理", "稍后会补足休息"]
+            for chunk in imeChunks {
+                let endRange = NSRange(location: (editor.string as NSString).length, length: 0)
+                editor.insertText(chunk, replacementRange: endRange)
+            }
+            expectEqual(editor.string, target, "StandLockNoPasteFieldEditor accepts multi-char Chinese IME commits intact")
+            expectEqual(liveEvents.last, target, "onLiveTextChanged receives live full 23-char string on IME commit")
+
+            let fullResult = StandLockModule.evaluateConfirmationInput(editor.string, target: target)
+            expectEqual(fullResult.matchedPrefixCount, 23, "Full 23-char Chinese IME commit matches all 23 chars")
+            expectEqual(fullResult.targetCount, 23, "Confirmation target count is 23")
+            expect(fullResult.isExactMatch, "Full 23-char Chinese IME commit enables skip (isExactMatch == true)")
+            expect(fullResult.firstMismatchCharacter == nil, "Exact match has no mismatch character")
+
+            // Mid-string insertion & internal IME accidental spaces / zero-width chars still match accurately
+            let withSpacesAndZWS = "我确认现在 有紧急事项\u{200B}必须立即处理 稍后会补足休息"
+            let normalizedResult = StandLockModule.evaluateConfirmationInput(withSpacesAndZWS, target: target)
+            expect(normalizedResult.isExactMatch, "Accidental internal spaces and zero-width chars in CJK IME input still exact-match")
+            expectEqual(normalizedResult.matchedPrefixCount, 23, "Normalized CJK phrase matches 23/23")
+
+            // Mid-string cursor fix: insert missing phrase in the middle of existing text
+            editor.string = "我确认现在必须立即处理稍后会补足休息"
+            let partial = StandLockModule.evaluateConfirmationInput(editor.string, target: target)
+            expect(!partial.isExactMatch, "Incomplete phrase does not enable skip")
+            expectEqual(partial.matchedPrefixCount, 5, "Prefix matches first 5 chars before gap")
+            expectEqual(partial.firstMismatchCharacter, Character("有"), "First mismatch char identifies expected '有'")
+            editor.insertText("有紧急事项", replacementRange: NSRange(location: 5, length: 0))
+            let repaired = StandLockModule.evaluateConfirmationInput(editor.string, target: target)
+            expect(repaired.isExactMatch, "Mid-string multi-char IME insertion repairs phrase to exact 23/23 match")
+
+            // Real clipboard paste MUST remain strictly blocked!
+            editor.string = ""
+            let pb = NSPasteboard.general
+            let savedClipboard = pb.string(forType: .string)
+            defer {
+                pb.clearContents()
+                if let savedClipboard {
+                    pb.setString(savedClipboard, forType: .string)
+                }
+            }
+            pb.clearContents()
+            pb.setString(target, forType: .string)
+
+            editor.paste(nil)
+            expectEqual(editor.string, "", "paste(_:) is strictly blocked")
+            editor.pasteAsPlainText(nil)
+            expectEqual(editor.string, "", "pasteAsPlainText(_:) is strictly blocked")
+            editor.pasteAsRichText(nil)
+            expectEqual(editor.string, "", "pasteAsRichText(_:) is strictly blocked")
+            expect(!editor.readSelection(from: pb, type: .string), "readSelection(from:type:) returns false")
+            expect(!editor.readSelection(from: pb), "readSelection(from:) returns false")
+            expectEqual(editor.string, "", "readSelection leaves editor empty")
+
+            let pasteItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            let pastePlainItem = NSMenuItem(title: "Paste Plain", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "")
+            let pasteRichItem = NSMenuItem(title: "Paste Rich", action: #selector(NSTextView.pasteAsRichText(_:)), keyEquivalent: "")
+            expect(!editor.validateUserInterfaceItem(pasteItem), "validateUserInterfaceItem disables paste(_:)")
+            expect(!editor.validateUserInterfaceItem(pastePlainItem), "validateUserInterfaceItem disables pasteAsPlainText(_:)")
+            expect(!editor.validateUserInterfaceItem(pasteRichItem), "validateUserInterfaceItem disables pasteAsRichText(_:)")
+        }
+    }
+
+    // 34. Wave 8 — StandLock Repeated togglePause / startBreakNow / resetTimer Cycles Never Get Stuck
+    static func testWave8StandLockRepeatedControlsAndBreakCycles(tempRoot: URL) {
+        let storageDir = tempRoot.appendingPathComponent("standlock_controls_cycles", isDirectory: true)
+        MainActor.assumeIsolated {
+            let mod = StandLockModule(storageDirectory: storageDir)
+            var cfg = mod.config
+            cfg.playChimeSound = false
+            cfg.workMode = .standLock
+            cfg.workIntervalMinutes = 45
+            cfg.breakDurationSeconds = 120
+            mod.config = cfg
+
+            mod.start()
+            defer {
+                if mod.isBreakActive {
+                    mod.endBreakEarly(skipped: true)
+                }
+                mod.stop()
+            }
+
+            // Repeated pause/resume cycles (10 toggles) never drift or emit layout-jumping lastStatusNote
+            for cycle in 1...5 {
+                mod.togglePause()
+                expect(mod.isPaused, "Cycle \(cycle): togglePause enters paused state")
+                expect(mod.isRunning, "Cycle \(cycle): module remains running while paused")
+                expect(!mod.isBreakActive, "Cycle \(cycle): isBreakActive stays false while paused")
+                expect(mod.lastStatusNote == nil, "Cycle \(cycle): pause keeps lastStatusNote nil (no vertical banner jump)")
+
+                mod.togglePause()
+                expect(!mod.isPaused, "Cycle \(cycle): second togglePause resumes cleanly")
+                expect(mod.isRunning, "Cycle \(cycle): module remains running after resume")
+                expect(mod.lastStatusNote == nil, "Cycle \(cycle): resume keeps lastStatusNote nil")
+            }
+
+            // While paused + call-deferred after a snooze, resetTimer() clears pause & call deferral and restores countdown
+            mod.snooze(minutes: 5)
+            expectEqual(mod.secondsUntilNextBreak, 5 * 60, "snooze(5) lowers secondsUntilNextBreak to 300s")
+            mod.togglePause()
+            mod.setCallDeferralForTesting(active: true)
+            mod.resetTimer()
+            expect(!mod.isPaused, "resetTimer() clears isPaused")
+            expect(!mod.isDeferredByCall, "resetTimer() clears isDeferredByCall")
+            expect(!mod.isBreakActive, "resetTimer() keeps isBreakActive false")
+            expectEqual(mod.secondsUntilNextBreak, 45 * 60, "resetTimer() restores full workIntervalSeconds")
+            expect(mod.lastStatusNote == nil, "resetTimer() leaves lastStatusNote nil")
+
+            // Repeated startBreakNow() while paused -> endBreakEarly / resetTimer cycles never jam controls
+            for round in 1...3 {
+                mod.togglePause()
+                expect(mod.isPaused, "Round \(round): paused before startBreakNow")
+
+                mod.startBreakNow()
+                expect(mod.isBreakActive, "Round \(round): startBreakNow() activates break even from paused state")
+                expect(!mod.isPaused, "Round \(round): startBreakNow() clears isPaused")
+                expectEqual(mod.breakRemainingSeconds, 120, "Round \(round): breakRemainingSeconds initialized to 120s")
+
+                // togglePause() is ignored during active break and does not corrupt isPaused
+                mod.togglePause()
+                expect(!mod.isPaused, "Round \(round): togglePause during active break does not latch isPaused")
+
+                if round == 2 {
+                    // Test resetTimer() aborting an active break cleanly
+                    mod.resetTimer()
+                    expect(!mod.isBreakActive, "Round \(round): resetTimer() exits active break cleanly")
+                    expectEqual(mod.breakRemainingSeconds, 0, "Round \(round): resetTimer() zeroes breakRemainingSeconds")
+                } else {
+                    mod.endBreakEarly(skipped: true)
+                    expect(!mod.isBreakActive, "Round \(round): endBreakEarly exits active break cleanly")
+                    expectEqual(mod.breakRemainingSeconds, 0, "Round \(round): endBreakEarly zeroes breakRemainingSeconds")
+                }
+
+                // Controls immediately remain responsive after break ends
+                mod.togglePause()
+                expect(mod.isPaused, "Round \(round): togglePause responsive immediately after break ends")
+                mod.togglePause()
+                expect(!mod.isPaused, "Round \(round): resume responsive immediately after break ends")
+            }
+
+            // Calling startBreakNow() while in Pomodoro mode transitions cleanly to StandLock & starts break
+            mod.switchWorkMode(to: .pomodoro)
+            expect(mod.isPomodoroMode, "Switched to Pomodoro before startBreakNow test")
+            mod.startBreakNow()
+            expectEqual(mod.config.workMode, .standLock, "startBreakNow() switches back to .standLock from Pomodoro")
+            expect(mod.isBreakActive, "startBreakNow() starts break after switching from Pomodoro")
+            mod.endBreakEarly(skipped: true)
+            expect(!mod.isBreakActive, "Break ended cleanly after Pomodoro->StandLock startBreakNow")
+        }
+    }
+
+    // 35. Wave 8 — MenuBar StandLock <-> Pomodoro Mode Switching & Formatting Consistency
+    static func testWave8MenuBarStandLockPomodoroModeSwitching(tempRoot: URL) {
+        let storageDir = tempRoot.appendingPathComponent("menubar_standlock_switch", isDirectory: true)
+        MainActor.assumeIsolated {
+            let mod = StandLockModule(storageDirectory: storageDir)
+            var cfg = mod.config
+            cfg.playChimeSound = false
+            cfg.pomodoroUseBreakOverlay = false
+            cfg.pomodoroFocusMinutes = 25
+            cfg.workIntervalMinutes = 45
+            mod.config = cfg
+
+            mod.start()
+            defer { mod.stop() }
+
+            let mbCfg = MenuBarConfig(
+                items: MenuBarConfig.defaultItems(enabledSet: [MenuBarMetricID.standlock]),
+                showIconsInMetrics: true
+            )
+
+            // Initial StandLock mode state & MenuBar segment icon
+            expectEqual(mod.config.workMode, .standLock, "Starts in .standLock mode")
+            expect(!mod.isPomodoroMode, "isPomodoroMode is false in .standLock")
+            let standValues = MenuBarMetricValues(
+                standLockCountdownText: mod.menuBarCountdownText,
+                standLockIsPomodoro: mod.isPomodoroMode
+            )
+            let standSeg = MenuBarFormatter.renderSegments(config: mbCfg, values: standValues).first
+            expectEqual(standSeg?.symbolName, "figure.stand", "StandLock mode renders figure.stand icon in MenuBar")
+
+            // Switch to Pomodoro (same call MenuBarStandLockSection's KKSegmentedControl triggers)
+            mod.switchWorkMode(to: .pomodoro)
+            expectEqual(mod.config.workMode, .pomodoro, "MenuBar switchWorkMode(.pomodoro) updates workMode")
+            expect(mod.isPomodoroMode, "isPomodoroMode becomes true")
+            expectEqual(mod.pomodoroRunState, .idle, "Pomodoro starts idle")
+            expectEqual(mod.menuBarCountdownText, "番茄待机", "Idle Pomodoro countdown text is '番茄待机'")
+
+            // Toggle Pomodoro start & pause from MenuBar action
+            mod.togglePomodoroPlayPause()
+            expectEqual(mod.pomodoroRunState, .running, "togglePomodoroPlayPause starts Pomodoro")
+            let pomoValues = MenuBarMetricValues(
+                standLockCountdownText: mod.menuBarCountdownText,
+                standLockIsPomodoro: mod.isPomodoroMode
+            )
+            let pomoSeg = MenuBarFormatter.renderSegments(config: mbCfg, values: pomoValues).first
+            expectEqual(pomoSeg?.symbolName, "timer", "Pomodoro mode renders timer icon in MenuBar")
+            expect(pomoSeg?.text.contains("专注 25:00") == true, "Pomodoro running text shows '专注 25:00', got: \(pomoSeg?.text ?? "nil")")
+
+            mod.togglePomodoroPlayPause()
+            expectEqual(mod.pomodoroRunState, .paused, "Second togglePomodoroPlayPause pauses Pomodoro")
+
+            // Switch back to StandLock while Pomodoro is paused -> StandLock remains clean and responsive
+            mod.switchWorkMode(to: .standLock)
+            expectEqual(mod.config.workMode, .standLock, "Switching back to .standLock succeeds")
+            expect(!mod.isPomodoroMode, "isPomodoroMode becomes false again")
+            expect(!mod.isBreakActive, "No stale break active after mode switch")
+            mod.togglePause()
+            expect(mod.isPaused, "StandLock pause works cleanly after returning from Pomodoro")
+            mod.togglePause()
+            expect(!mod.isPaused, "StandLock resume works cleanly after returning from Pomodoro")
+
+            // Switch to Pomodoro again -> reset & skip still operate cleanly
+            mod.switchWorkMode(to: .pomodoro)
+            mod.skipPomodoroPhase()
+            expectEqual(mod.pomodoroPhase, .shortBreak, "Pomodoro skip works cleanly after mode round-trip")
+            mod.resetPomodoroCycle()
+            expectEqual(mod.pomodoroPhase, .focus, "Pomodoro reset returns to focus")
+            expectEqual(mod.pomodoroRunState, .idle, "Pomodoro reset returns to idle")
+        }
     }
 }

@@ -34,24 +34,21 @@ public struct CaptureView: View {
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
             } else if module.hasLastClosedPin {
-                Button("恢复上次钉图") {
+                Button("恢复刚关闭的钉图") {
                     module.restoreLastClosedPin()
                 }
                 .buttonStyle(KKSecondaryButtonStyle())
             }
 
-            KKStateBadge(
-                permissions.screenRecordingGranted ? "屏幕录制已授权" : "需要屏幕录制权限",
-                tone: permissions.screenRecordingGranted ? .success : .warning,
-                showDot: true
-            )
+            if permissions.screenRecordingGranted {
+                KKStateBadge("屏幕录制已授权", tone: .success, showDot: true)
+            }
 
             KKHelpPopoverButton(
-                title: "截图与标注",
+                title: "操作快捷键",
                 tips: [
-                    "框选时自动吸附窗口，悬停按 C 可直接复制光标像素色值。",
-                    "选区后可用单键 R/O/L/A/B/H/T/1/M 切换标注，回车完成，空格快速保存，P 钉至桌面。",
-                    "钉图支持滚轮缩放、⌘ + 滚轮调节透明度，双击关闭。"
+                    "悬停按 C 取色；框选后按快捷键标注，回车完成，空格保存，P 钉图到桌面。",
+                    "钉图支持滚轮/双指缩放，⌘ + 滚轮调透明度，双击关闭。"
                 ]
             )
         } content: {
@@ -84,7 +81,7 @@ public struct CaptureView: View {
                     .font(.system(size: 15, weight: .medium))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(KKTheme.statusWarning)
-                Text("截屏、文字识别与取色需要 macOS 屏幕录制权限。")
+                Text("截图、文字识别与取色需要屏幕录制权限。")
                     .font(KKFont.body)
                     .foregroundStyle(KKTheme.textPrimary)
                 Spacer(minLength: KKSpace.sm)
@@ -120,7 +117,7 @@ public struct CaptureView: View {
                 }
                 KKHairlineDivider(leadingInset: 32)
                 actionRow(
-                    title: "截屏文字识别 (OCR)",
+                    title: "屏幕文字识别 (OCR)",
                     icon: "text.viewfinder",
                     actionId: "capture.ocr",
                     fallbackKey: "⌃⌥O",
@@ -150,7 +147,7 @@ public struct CaptureView: View {
                 }
                 KKHairlineDivider(leadingInset: 32)
                 actionRow(
-                    title: "剪贴板钉图至桌面",
+                    title: "将剪贴板图片钉到桌面",
                     icon: "pin",
                     actionId: "capture.pin_clipboard",
                     fallbackKey: nil,
@@ -165,13 +162,13 @@ public struct CaptureView: View {
     // MARK: - 2. Capture Behavior & Display
 
     private var behaviorSettingsSection: some View {
-        KKGroupedSection("截图与交互") {
+        KKGroupedSection("截图行为") {
             VStack(spacing: 0) {
                 toggleRow("显示十字线", isOn: configBinding(\.showCrosshair))
                 KKHairlineDivider()
-                toggleRow("显示光标放大镜预览", isOn: configBinding(\.showMagnifier))
+                toggleRow("显示放大镜", isOn: configBinding(\.showMagnifier))
                 KKHairlineDivider()
-                toggleRow("截取光标", isOn: configBinding(\.captureCursor))
+                toggleRow("包含鼠标指针", isOn: configBinding(\.captureCursor))
                 KKHairlineDivider()
                 toggleRow("截图提示音", isOn: configBinding(\.playSound))
                 KKHairlineDivider()
@@ -197,7 +194,7 @@ public struct CaptureView: View {
                 KKHairlineDivider()
 
                 HStack {
-                    Text("双击鼠标左键")
+                    Text("双击选区")
                         .font(KKFont.body)
                         .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
@@ -215,7 +212,7 @@ public struct CaptureView: View {
                 KKHairlineDivider()
 
                 HStack {
-                    Text("完成按钮（回车）默认动作")
+                    Text("按回车时的默认动作")
                         .font(KKFont.body)
                         .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
@@ -275,7 +272,7 @@ public struct CaptureView: View {
 
                 KKHairlineDivider()
 
-                toggleRow("默认添加 1px 描边边框", isOn: configBinding(\.addBorder1px))
+                toggleRow("截图自动加 1px 细边框", isOn: configBinding(\.addBorder1px))
 
                 KKHairlineDivider()
 
@@ -304,13 +301,18 @@ public struct CaptureView: View {
                 KKHairlineDivider()
 
                 HStack {
-                    Text("钉图缩放与透明度")
+                    Text("默认马赛克样式")
                         .font(KKFont.body)
                         .foregroundStyle(KKTheme.textPrimary)
                     Spacer()
-                    Text("滚轮缩放 · ⌘ + 滚轮调透明度")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
+                    Picker("", selection: configBinding(\.defaultMosaicStyle)) {
+                        ForEach(CaptureMosaicStyle.allCases) { style in
+                            Text(style.fullTitle).tag(style)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 180)
                 }
                 .padding(.vertical, 8)
             }
@@ -320,10 +322,10 @@ public struct CaptureView: View {
     // MARK: - 4. Toolbar & Overflow Menu Customization
 
     private var toolbarCustomizationSection: some View {
-        KKGroupedSection("工具栏排布") {
+        KKGroupedSection("工具栏显示项") {
             Button("恢复默认") {
                 module.updateConfig { $0.resetToolPlacements() }
-                HUDToast.shared.show("已恢复默认工具栏排布", style: .info)
+                HUDToast.shared.show("已恢复默认工具栏设置", style: .info)
             }
             .buttonStyle(KKSecondaryButtonStyle())
         } content: {
@@ -435,7 +437,7 @@ public struct CaptureView: View {
                 if let ocr = module.lastOCRText {
                     VStack(alignment: .leading, spacing: KKSpace.sm) {
                         HStack(spacing: KKSpace.sm) {
-                            Text("OCR 文本")
+                            Text("识别文字")
                                 .font(KKFont.metaMedium)
                                 .foregroundStyle(KKTheme.textSecondary)
                             Spacer(minLength: KKSpace.sm)

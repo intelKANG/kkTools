@@ -57,7 +57,21 @@ public final class ModuleRegistry: ObservableObject {
 
     /// Start all modules currently enabled in `SettingsStore`, register their hotkeys, and start MCP if enabled.
     public func startAllEnabled() {
+        if !ThermalFanModule.deviceSupportsFanControl {
+            settings.enabledModules.remove(KKModuleID.thermal)
+            if let thermalMod = modulesByID[KKModuleID.thermal], thermalMod.isRunning {
+                stopModuleInternal(thermalMod)
+            } else {
+                runningModuleIDs.remove(KKModuleID.thermal)
+            }
+        }
         for mod in modules {
+            if mod.id == KKModuleID.thermal && !ThermalFanModule.deviceSupportsFanControl {
+                if mod.isRunning {
+                    stopModuleInternal(mod)
+                }
+                continue
+            }
             if settings.enabledModules.contains(mod.id) {
                 startModuleInternal(mod)
             } else if mod.isRunning {
@@ -82,6 +96,22 @@ public final class ModuleRegistry: ObservableObject {
 
     /// True lifecycle toggle: enabling starts timers & hotkeys; disabling stops all timers/listeners & unregisters hotkeys.
     public func setModuleEnabled(_ id: String, enabled: Bool) {
+        if id == KKModuleID.thermal && enabled && !ThermalFanModule.deviceSupportsFanControl {
+            settings.enabledModules.remove(KKModuleID.thermal)
+            if let mod = modulesByID[id] {
+                stopModuleInternal(mod)
+            } else {
+                runningModuleIDs.remove(id)
+            }
+            mcpServer.syncTools(from: modules)
+            NotificationCenter.default.post(
+                name: Notification.Name("com.kang.kktool.ui.showHUD"),
+                object: nil,
+                userInfo: ["title": "当前设备无内置风扇，不开启温控功能", "style": "info"]
+            )
+            return
+        }
+
         if enabled {
             settings.enabledModules.insert(id)
         } else {
@@ -98,7 +128,10 @@ public final class ModuleRegistry: ObservableObject {
     }
 
     public func isModuleEnabled(_ id: String) -> Bool {
-        settings.enabledModules.contains(id)
+        if id == KKModuleID.thermal && !ThermalFanModule.deviceSupportsFanControl {
+            return false
+        }
+        return settings.enabledModules.contains(id)
     }
 
     /// Start, stop, or restart `MCPServer` to match `SettingsStore.mcpEnabled` and `SettingsStore.mcpPort`.
@@ -121,6 +154,9 @@ public final class ModuleRegistry: ObservableObject {
         let host = url.host?.lowercased() ?? ""
 
         if let target = modulesByID[host] {
+            if target.id == KKModuleID.thermal && !ThermalFanModule.deviceSupportsFanControl {
+                return false
+            }
             if !target.isRunning && settings.enabledModules.contains(target.id) {
                 startModuleInternal(target)
             }

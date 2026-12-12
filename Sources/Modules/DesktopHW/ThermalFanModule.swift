@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 import IOKit
 import Combine
 
@@ -1760,6 +1761,18 @@ public final class AppleSMCClient: @unchecked Sendable {
         return fans
     }
 
+    /// Fast fan-count-only SMC query (reads only `FNum`, ~0.5ms).
+    /// Returns `nil` if the AppleSMC connection is unavailable or `FNum` cannot be read.
+    public func readFanCount() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard connection != 0 else { return nil }
+        guard let fnumVal = readKeyLocked("FNum"), let n = Self.decodeNumeric(fnumVal) else {
+            return nil
+        }
+        return max(0, min(8, Int(round(n))))
+    }
+
     /// Fast fan-only SMC query (~2ms, zero temperature key enumeration — used by `--smc-set`).
     public func readFansOnly() -> [FanReading] {
         lock.lock()
@@ -2220,6 +2233,106 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     public nonisolated static let safetyReleaseMarginC: Double = 8.0
     private nonisolated static let showHUDNotification = Notification.Name("com.kang.kktool.ui.showHUD")
 
+    // MARK: - Hardware Fan Detection (Fanless Mac Auto-Detection)
+
+    private nonisolated static let knownFanlessMacModels: Set<String> = [
+        "macbookair10,1", // MacBook Air (M1, 2020)
+        "mac14,2",        // MacBook Air (M2, 13-inch, 2022)
+        "mac14,15",       // MacBook Air (M2, 15-inch, 2023)
+        "mac15,12",       // MacBook Air (M3, 13-inch, 2024)
+        "mac15,13",       // MacBook Air (M3, 15-inch, 2024)
+        "mac16,12",       // MacBook Air (M4, 13-inch, 2025)
+        "mac16,13"        // MacBook Air (M4, 15-inch, 2025)
+    ]
+
+    /// Reads the current Mac hardware model identifier via `sysctlbyname("hw.model")` (e.g. `Mac14,2`, `MacBookPro18,1`).
+    public nonisolated static func currentHardwareModel() -> String {
+        var size: Int = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else {
+            return ""
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &buffer, &size, nil, 0) == 0 else {
+            return ""
+        }
+        buffer[buffer.count - 1] = 0
+        return String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Returns `true` if `model` matches a known fanless Mac (Apple Silicon MacBook Air or 12-inch Retina MacBook).
+    public nonisolated static func isKnownFanlessMacModel(_ model: String) -> Bool {
+        let normalized = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+
+        if knownFanlessMacModels.contains(normalized) {
+            return true
+        }
+
+        // 12-inch fanless Retina MacBook (2015–2017): MacBook8,*, MacBook9,*, MacBook10,*
+        if normalized.hasPrefix("macbook8,")
+            || normalized.hasPrefix("macbook9,")
+            || normalized.hasPrefix("macbook10,") {
+            return true
+        }
+
+        // Apple Silicon MacBookAir identifiers start at major version 10 (MacBookAir10,1+);
+        // earlier Intel MacBookAir1,*..9,* models have a physical cooling fan.
+        if normalized.hasPrefix("macbookair") {
+            let suffix = normalized.dropFirst("macbookair".count)
+            let majorPart = suffix.split(separator: ",", maxSplits: 1).first ?? Substring()
+            if let major = Int(majorPart), major >= 10 {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Detects whether the device has physical fans.
+    /// - If `smcFanCount` is provided (or live AppleSMC `FNum` is readable when both parameters are omitted),
+    ///   returns `fanCount > 0`.
+    /// - Otherwise (e.g. restricted environment without SMC access, or explicit model fallback test),
+    ///   falls back to `!isKnownFanlessMacModel(hardwareModel ?? currentHardwareModel())`.
+    public nonisolated static func detectDeviceHasPhysicalFans(
+        smcFanCount: Int? = nil,
+        hardwareModel: String? = nil
+    ) -> Bool {
+        if let injectedCount = smcFanCount {
+            return injectedCount > 0
+        }
+        if let injectedModel = hardwareModel {
+            return !isKnownFanlessMacModel(injectedModel)
+        }
+        let smcClient = AppleSMCClient()
+        if let liveFanCount = smcClient.readFanCount() {
+            return liveFanCount > 0
+        }
+        return !isKnownFanlessMacModel(currentHardwareModel())
+    }
+
+    /// Test hook to deterministically override hardware fan detection on the main actor.
+    @MainActor public static var hardwareFanSupportOverrideForTesting: Bool? = nil
+    @MainActor private static var cachedDeviceSupportsFanControl: Bool? = nil
+
+    /// Cached check of whether the current Mac has physical fans and supports thermal/fan control.
+    /// Queries AppleSMC `FNum` at most once (~0.5ms) and caches the result for the process lifetime.
+    @MainActor public static var deviceSupportsFanControl: Bool {
+        if let override = hardwareFanSupportOverrideForTesting {
+            return override
+        }
+        if let cached = cachedDeviceSupportsFanControl {
+            return cached
+        }
+        let detected = detectDeviceHasPhysicalFans()
+        cachedDeviceSupportsFanControl = detected
+        return detected
+    }
+
+    /// Clears the cached hardware fan support detection result (used by unit tests).
+    @MainActor public static func resetHardwareFanSupportCacheForTesting() {
+        cachedDeviceSupportsFanControl = nil
+    }
+
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var cpuAvgTemp: Double?
     @Published public private(set) var cpuMaxTemp: Double?
@@ -2460,11 +2573,13 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
         self.sudoersFileInstalled = FileManager.default.fileExists(atPath: Self.sudoersPath)
         loadFanConfig()
         // Prime hardware fan presence synchronously (~3ms, zero temp key scan) so UI never sees a false->true layout jump
-        let initialFans = smc.readFansOnly()
-        if !initialFans.isEmpty {
-            let effectiveMode: FanControlMode = scheduleEnabled ? .scheduled : activeMode
-            self.fans = initialFans.map { $0.withControlMode(effectiveMode, totalFanCount: initialFans.count) }
-            self.hasFans = true
+        if Self.deviceSupportsFanControl {
+            let initialFans = smc.readFansOnly()
+            if !initialFans.isEmpty {
+                let effectiveMode: FanControlMode = scheduleEnabled ? .scheduled : activeMode
+                self.fans = initialFans.map { $0.withControlMode(effectiveMode, totalFanCount: initialFans.count) }
+                self.hasFans = true
+            }
         }
         isLoaded = true
     }
@@ -2527,6 +2642,10 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     // MARK: - Lifecycle
 
     public func start() {
+        guard Self.deviceSupportsFanControl else {
+            stop()
+            return
+        }
         guard !isRunning else { return }
         isRunning = true
         isSystemSleeping = false
@@ -2694,6 +2813,10 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
 
     /// UI calls `setUIActive(true)` in `ThermalView.onAppear` and `false` in `.onDisappear`.
     public func setUIActive(_ active: Bool) {
+        guard Self.deviceSupportsFanControl else {
+            isUIActive = false
+            return
+        }
         isUIActive = active
         if active {
             pollSMCSnapshot()
@@ -2714,6 +2837,7 @@ public final class ThermalFanModule: ObservableObject, @preconcurrency KKModule 
     }
 
     public func refreshNow() {
+        guard Self.deviceSupportsFanControl else { return }
         pollSMCSnapshot()
         refreshExternalDrives()
         refreshUnattendedStatus()

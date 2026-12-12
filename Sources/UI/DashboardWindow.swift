@@ -16,6 +16,7 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
     case netports
     case thermal
     case windowsnap
+    case aiMCP = "ai_mcp"
     case settings
 
     public var id: String { rawValue }
@@ -26,15 +27,16 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
         case .clipboard: return "剪贴板与片段"
         case .capture: return "截图与识别"
         case .finder: return "访达右键模板"
-        case .standlock: return "久坐提醒"
+        case .standlock: return "久坐与番茄"
         case .wallpaper: return "精选壁纸"
-        case .quickShortcuts: return "快捷触发"
-        case .menubarHider: return "菜单栏收纳"
+        case .quickShortcuts: return "快捷键与触发"
+        case .menubarHider: return "菜单栏设置"
         case .wol: return "局域网唤醒"
         case .netports: return "流量与端口"
         case .thermal: return "温控与风扇"
         case .windowsnap: return "窗口分屏"
-        case .settings: return "设置与 MCP"
+        case .aiMCP: return "AI 与 MCP"
+        case .settings: return "设置"
         }
     }
 
@@ -47,11 +49,12 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
         case .standlock: return "figure.stand"
         case .wallpaper: return "photo.on.rectangle.angled"
         case .quickShortcuts: return "command.square"
-        case .menubarHider: return "chevron.right.2"
+        case .menubarHider: return "menubar.rectangle"
         case .wol: return "power"
         case .netports: return "network"
         case .thermal: return "thermometer.medium"
         case .windowsnap: return "rectangle.split.2x1"
+        case .aiMCP: return "sparkles"
         case .settings: return "gearshape"
         }
     }
@@ -71,12 +74,19 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
         window?.isVisible ?? false
     }
 
-    public func open(section: DashboardSection? = nil, settingsTab: SettingsView.Tab? = nil) {
+    public func open(
+        section: DashboardSection? = nil,
+        settingsTab: SettingsView.Tab? = nil,
+        quickShortcutsTab: QuickShortcutsView.ModeTab? = nil
+    ) {
         if let section {
             state.selectedSection = section
         }
         if let settingsTab {
             state.settingsTab = settingsTab
+        }
+        if let quickShortcutsTab {
+            state.quickShortcutsTab = quickShortcutsTab
         }
 
         if let existing = window {
@@ -185,6 +195,7 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
 private final class DashboardNavigationState: ObservableObject {
     @Published var selectedSection: DashboardSection = .usage
     @Published var settingsTab: SettingsView.Tab = .general
+    @Published var quickShortcutsTab: QuickShortcutsView.ModeTab = .globalHotkeys
 }
 
 // MARK: - Dashboard Root Split View
@@ -217,11 +228,14 @@ private struct DashboardRootView: View {
                 Section("系统与网络") {
                     sidebarRow(.wol)
                     sidebarRow(.netports)
-                    sidebarRow(.thermal)
+                    if ThermalFanModule.deviceSupportsFanControl {
+                        sidebarRow(.thermal)
+                    }
                     sidebarRow(.windowsnap)
                 }
 
                 Section("系统配置") {
+                    sidebarRow(.aiMCP)
                     sidebarRow(.settings)
                 }
             }
@@ -237,7 +251,9 @@ private struct DashboardRootView: View {
 
     private func sidebarRow(_ section: DashboardSection) -> some View {
         let isModuleOff: Bool = {
-            guard section != .settings else { return false }
+            guard section != .settings && section != .aiMCP && section != .menubarHider else {
+                return false
+            }
             return !registry.isModuleEnabled(section.rawValue)
         }()
 
@@ -286,8 +302,8 @@ private struct DashboardRootView: View {
                     module: mod,
                     onHideForCapture: onHideForScreenCapture,
                     onOpenHotkeys: {
-                        navState.settingsTab = .hotkeys
-                        navState.selectedSection = .settings
+                        navState.quickShortcutsTab = .globalHotkeys
+                        navState.selectedSection = .quickShortcuts
                     }
                 )
             } else {
@@ -305,7 +321,7 @@ private struct DashboardRootView: View {
             if let mod = registry.module(ofType: StandLockModule.self) {
                 StandLockView(module: mod)
             } else {
-                unavailableView("久坐提醒")
+                unavailableView("久坐与番茄")
             }
 
         case .wallpaper:
@@ -317,22 +333,22 @@ private struct DashboardRootView: View {
 
         case .quickShortcuts:
             if let mod = registry.module(ofType: QuickShortcutsModule.self) {
-                QuickShortcutsView(module: mod)
+                QuickShortcutsView(module: mod, selectedTab: $navState.quickShortcutsTab)
             } else {
-                unavailableView("快捷触发")
+                unavailableView("快捷键与触发")
             }
 
         case .menubarHider:
             if let mod = registry.module(ofType: MenuBarHiderModule.self) {
-                MenuBarHiderView(
+                MenuBarSettingsView(
                     module: mod,
                     onOpenHotkeys: {
-                        navState.settingsTab = .hotkeys
-                        navState.selectedSection = .settings
+                        navState.quickShortcutsTab = .globalHotkeys
+                        navState.selectedSection = .quickShortcuts
                     }
                 )
             } else {
-                unavailableView("菜单栏收纳")
+                unavailableView("菜单栏设置")
             }
 
         case .wol:
@@ -350,7 +366,9 @@ private struct DashboardRootView: View {
             }
 
         case .thermal:
-            if let mod = registry.module(ofType: ThermalFanModule.self) {
+            if !ThermalFanModule.deviceSupportsFanControl {
+                fanlessThermalFallbackView
+            } else if let mod = registry.module(ofType: ThermalFanModule.self) {
                 ThermalView(module: mod)
             } else {
                 unavailableView("温控与风扇")
@@ -358,13 +376,27 @@ private struct DashboardRootView: View {
 
         case .windowsnap:
             if let mod = registry.module(ofType: WindowSnapModule.self) {
-                WindowSnapDashboardView(module: mod)
+                WindowSnapDashboardView(
+                    module: mod,
+                    onOpenHotkeys: {
+                        navState.quickShortcutsTab = .globalHotkeys
+                        navState.selectedSection = .quickShortcuts
+                    }
+                )
             } else {
                 unavailableView("窗口分屏")
             }
 
+        case .aiMCP:
+            AIMCPView()
+
         case .settings:
-            SettingsView(selectedTab: $navState.settingsTab)
+            SettingsView(
+                selectedTab: $navState.settingsTab,
+                onOpenMenuBarSettings: {
+                    navState.selectedSection = .menubarHider
+                }
+            )
         }
     }
 
@@ -375,30 +407,44 @@ private struct DashboardRootView: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    private var fanlessThermalFallbackView: some View {
+        let model = ThermalFanModule.currentHardwareModel()
+        let detail = model.isEmpty
+            ? "已识别当前设备无内置风扇，自动不开启温控与风扇功能。"
+            : "已识别当前设备（\(model)）无内置风扇，自动不开启温控与风扇功能。"
+        return KKEmptyState(
+            icon: "fan.slash",
+            title: "当前设备无内置风扇",
+            detail: detail,
+            actionTitle: "返回用机时长",
+            action: {
+                navState.selectedSection = .usage
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 }
 
 // MARK: - Window Snap Dashboard View
 
 private struct WindowSnapDashboardView: View {
     @ObservedObject var module: WindowSnapModule
+    let onOpenHotkeys: () -> Void
     @ObservedObject private var hotkeyManager = HotkeyManager.shared
     @ObservedObject private var permissions = PermissionHelper.shared
 
     var body: some View {
         KKFloatingPageShell("窗口分屏") {
-            KKStateBadge(
-                permissions.accessibilityGranted ? "辅助功能已授权" : "需要辅助功能权限",
-                tone: permissions.accessibilityGranted ? .success : .warning,
-                showDot: true
-            )
+            if permissions.accessibilityGranted {
+                KKStateBadge("辅助功能已授权", tone: .success, showDot: true)
+            }
 
-            KKHelpPopoverButton(
-                title: "窗口分屏",
-                tips: [
-                    "点击“测试分屏”会将最近一次激活的外部应用窗口调整至目标布局。",
-                    "可在“设置与 MCP”中自定义全部全局快捷键。"
-                ]
-            )
+            Button("自定义快捷键") {
+                onOpenHotkeys()
+            }
+            .buttonStyle(KKSecondaryButtonStyle())
+            .lineLimit(1)
         } content: {
             KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
 
@@ -428,7 +474,12 @@ private struct WindowSnapDashboardView: View {
                         .foregroundStyle(KKTheme.textSecondary)
                         .lineLimit(1)
                 } else if let extName = AppFocusTracker.shared.lastExternalApp?.localizedName {
-                    Text("目标窗口 \(extName)")
+                    Text("当前目标：\(extName)")
+                        .font(KKFont.meta)
+                        .foregroundStyle(KKTheme.textTertiary)
+                        .lineLimit(1)
+                } else {
+                    Text("切到目标窗口后可按快捷键分屏")
                         .font(KKFont.meta)
                         .foregroundStyle(KKTheme.textTertiary)
                         .lineLimit(1)
@@ -465,7 +516,7 @@ private struct WindowSnapDashboardView: View {
                             KKStateBadge("未设置", tone: .neutral)
                         }
 
-                        Button("测试分屏") {
+                        Button("应用布局") {
                             module.snapTargetWindow(action)
                         }
                         .buttonStyle(KKSecondaryButtonStyle())

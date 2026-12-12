@@ -302,6 +302,11 @@ public final class AppUpdater: ObservableObject {
         let assets = obj["assets"] as? [[String: Any]] ?? []
         let chosenAsset = assets.first(where: { asset in
             let name = (asset["name"] as? String ?? "").lowercased()
+            return name.hasSuffix(".dmg") && name.contains("kktools")
+        }) ?? assets.first(where: { asset in
+            (asset["name"] as? String ?? "").lowercased().hasSuffix(".dmg")
+        }) ?? assets.first(where: { asset in
+            let name = (asset["name"] as? String ?? "").lowercased()
             return name.hasSuffix(".zip") && name.contains("kktools")
         }) ?? assets.first(where: { asset in
             (asset["name"] as? String ?? "").lowercased().hasSuffix(".zip")
@@ -313,7 +318,7 @@ public final class AppUpdater: ObservableObject {
             return nil
         }
 
-        let assetName = asset["name"] as? String ?? "kkTools-\(tagName)-arm64.zip"
+        let assetName = asset["name"] as? String ?? "kkTools-\(tagName)-arm64.dmg"
         let sizeBytes = (asset["size"] as? NSNumber)?.int64Value ?? 0
         let publishedAt = obj["published_at"] as? String ?? ""
         let body = obj["body"] as? String ?? ""
@@ -416,7 +421,7 @@ public final class AppUpdater: ObservableObject {
                                 object: nil,
                                 userInfo: [
                                     "title": "发现新版本 kkTools v\(info.version)",
-                                    "subtitle": "可在「设置与 MCP」一键更新（\(ep.name)）",
+                                    "subtitle": "可在「设置」一键更新（\(ep.name)）",
                                     "icon": "arrow.down.circle.fill",
                                     "style": "info"
                                 ]
@@ -472,8 +477,8 @@ public final class AppUpdater: ObservableObject {
             let stagingRoot = FileManager.default.temporaryDirectory
                 .appendingPathComponent("kktools-update-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-            let zipDest = stagingRoot.appendingPathComponent(
-                release.assetName.isEmpty ? "kkTools-v\(release.version)-arm64.zip" : release.assetName
+            let archiveDest = stagingRoot.appendingPathComponent(
+                release.assetName.isEmpty ? "kkTools-v\(release.version)-arm64.dmg" : release.assetName
             )
 
             var downloadedOK = false
@@ -481,11 +486,11 @@ public final class AppUpdater: ObservableObject {
 
             for ep in endpoints {
                 if Task.isCancelled { return }
-                try? FileManager.default.removeItem(at: zipDest)
+                try? FileManager.default.removeItem(at: archiveDest)
                 self.state = .downloading(release, progress: 0, sourceName: ep.name)
 
                 do {
-                    try await Self.downloadArchive(from: ep.url, to: zipDest) { [weak self] progress in
+                    try await Self.downloadArchive(from: ep.url, to: archiveDest) { [weak self] progress in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
                             if case .downloading(let rel, _, let src) = self.state {
@@ -497,10 +502,10 @@ public final class AppUpdater: ObservableObject {
                     self.state = .verifying(release)
                     if !release.sha256.isEmpty {
                         let actualHash = try await Task.detached(priority: .userInitiated) {
-                            try Self.sha256Hex(ofFileAt: zipDest)
+                            try Self.sha256Hex(ofFileAt: archiveDest)
                         }.value
                         if actualHash.lowercased() != release.sha256.lowercased() {
-                            try? FileManager.default.removeItem(at: zipDest)
+                            try? FileManager.default.removeItem(at: archiveDest)
                             lastError = "\(ep.name) 文件校验不匹配，已自动切换下一节点"
                             continue
                         }
@@ -510,7 +515,7 @@ public final class AppUpdater: ObservableObject {
                     downloadedOK = true
                     break
                 } catch {
-                    try? FileManager.default.removeItem(at: zipDest)
+                    try? FileManager.default.removeItem(at: archiveDest)
                     lastError = "\(ep.name)：\(error.localizedDescription)"
                     continue
                 }
@@ -523,28 +528,66 @@ public final class AppUpdater: ObservableObject {
                 return
             }
 
-            // Extract & verify code signature off the main thread
+            // Extract (.dmg or .zip) & verify code signature off the main thread
             self.state = .verifying(release)
             let extractDir = stagingRoot.appendingPathComponent("extracted", isDirectory: true)
             let verification = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
                 do {
                     try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
-                    let dittoRes = Self.runTool("/usr/bin/ditto", args: ["-x", "-k", zipDest.path, extractDir.path])
-                    guard dittoRes.exitCode == 0 else {
-                        return .failure(KKError("解压更新包失败：\(dittoRes.stderr)"))
-                    }
-
-                    let candidate = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
                     let appURL: URL
-                    if FileManager.default.fileExists(atPath: candidate.path) {
-                        appURL = candidate
-                    } else if let found = try FileManager.default.contentsOfDirectory(
-                        at: extractDir,
-                        includingPropertiesForKeys: nil
-                    ).first(where: { $0.pathExtension == "app" }) {
-                        appURL = found
+                    if archiveDest.pathExtension.lowercased() == "dmg" {
+                        let attachRes = Self.runTool(
+                            "/usr/bin/hdiutil",
+                            args: ["attach", "-nobrowse", "-readonly", "-noverify", "-plist", archiveDest.path]
+                        )
+                        guard attachRes.exitCode == 0,
+                              let plistData = attachRes.stdout.data(using: .utf8),
+                              let plistObj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                              let entities = plistObj["system-entities"] as? [[String: Any]],
+                              let mountPoint = entities.compactMap({ $0["mount-point"] as? String }).first else {
+                            return .failure(KKError("挂载 DMG 镜像失败：\(attachRes.stderr)"))
+                        }
+                        defer {
+                            _ = Self.runTool("/usr/bin/hdiutil", args: ["detach", mountPoint, "-force"])
+                        }
+
+                        let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
+                        let mountedCandidate = mountURL.appendingPathComponent("kkTools.app", isDirectory: true)
+                        let sourceAppURL: URL
+                        if FileManager.default.fileExists(atPath: mountedCandidate.path) {
+                            sourceAppURL = mountedCandidate
+                        } else if let found = try FileManager.default.contentsOfDirectory(
+                            at: mountURL,
+                            includingPropertiesForKeys: nil
+                        ).first(where: { $0.pathExtension == "app" }) {
+                            sourceAppURL = found
+                        } else {
+                            return .failure(KKError("DMG 镜像内未找到 kkTools.app"))
+                        }
+
+                        let copiedAppURL = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
+                        let copyRes = Self.runTool("/usr/bin/ditto", args: [sourceAppURL.path, copiedAppURL.path])
+                        guard copyRes.exitCode == 0 else {
+                            return .failure(KKError("提取 kkTools.app 失败：\(copyRes.stderr)"))
+                        }
+                        appURL = copiedAppURL
                     } else {
-                        return .failure(KKError("更新包内未找到 kkTools.app"))
+                        let dittoRes = Self.runTool("/usr/bin/ditto", args: ["-x", "-k", archiveDest.path, extractDir.path])
+                        guard dittoRes.exitCode == 0 else {
+                            return .failure(KKError("解压更新包失败：\(dittoRes.stderr)"))
+                        }
+
+                        let candidate = extractDir.appendingPathComponent("kkTools.app", isDirectory: true)
+                        if FileManager.default.fileExists(atPath: candidate.path) {
+                            appURL = candidate
+                        } else if let found = try FileManager.default.contentsOfDirectory(
+                            at: extractDir,
+                            includingPropertiesForKeys: nil
+                        ).first(where: { $0.pathExtension == "app" }) {
+                            appURL = found
+                        } else {
+                            return .failure(KKError("更新包内未找到 kkTools.app"))
+                        }
                     }
 
                     let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
