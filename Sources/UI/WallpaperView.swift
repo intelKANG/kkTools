@@ -129,8 +129,7 @@ public struct WallpaperView: View {
 
     private var sourceConfigPopoverContent: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            Text("图库来源")
-                .font(KKFont.section)
+            KKEditorHeading(title: "图库来源", symbol: "photo.on.rectangle", tint: .teal, compact: true)
                 .foregroundStyle(KKTheme.textPrimary)
 
             Picker("图库来源", selection: $providerDraft) {
@@ -250,8 +249,7 @@ public struct WallpaperView: View {
     private var autoRotatePopoverContent: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
             HStack {
-                Text("定时自动换图")
-                    .font(KKFont.section)
+                KKEditorHeading(title: "定时自动换图", symbol: "clock.arrow.2.circlepath", tint: .teal, compact: true)
                     .foregroundStyle(KKTheme.textPrimary)
                 Spacer()
                 Toggle("", isOn: Binding(

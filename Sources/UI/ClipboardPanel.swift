@@ -282,10 +282,10 @@ private struct ClipboardSpotlightView: View {
                     }
                 }
                 .padding(.horizontal, KKSpace.sm + 2)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .background(
                     Capsule()
-                        .fill(KKTheme.glassPlatterFill)
+                        .fill(KKTheme.elevatedBackground.opacity(0.8))
                 )
                 .overlay(
                     Capsule()
@@ -425,6 +425,7 @@ private struct ClipboardSpotlightView: View {
             }
         }
         .frame(width: ClipboardPanelController.panelWidth, height: ClipboardPanelController.panelHeight)
+        .background(KKTheme.surfaceBackground.opacity(0.62), in: RoundedRectangle(cornerRadius: KKSpace.radiusFloatingPanel))
         .onAppear {
             refreshResults()
             isSearchFocused = true
@@ -1012,8 +1013,14 @@ private struct ClipboardSpotlightRowView: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: KKSpace.radiusInner, style: .continuous)
-                .fill(isSelected ? KKTheme.accent.opacity(0.16) : (isHovered ? KKTheme.glassPlatterHover : Color.clear))
+                .fill(isSelected ? KKTheme.accent.opacity(0.13) : (isHovered ? KKTheme.glassPlatterHover : Color.clear))
         )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule().fill(KKTheme.accent).frame(width: 3, height: 22)
+            }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovering in
             isHovered = hovering
         }
@@ -1446,8 +1453,7 @@ private struct SnippetEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.lg) {
-            Text(existing == nil ? "新建常用片段" : "编辑常用片段")
-                .font(KKFont.title)
+            KKEditorHeading(title: existing == nil ? "新建常用片段" : "编辑常用片段", symbol: "doc.on.clipboard", tint: .purple)
 
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
@@ -1460,9 +1466,13 @@ private struct SnippetEditorSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("文本内容")
-                        .font(KKFont.metaMedium)
-                        .foregroundStyle(KKTheme.textSecondary)
+                    HStack {
+                        Text("文本内容")
+                        Spacer()
+                        Text("\(content.count) 字").monospacedDigit()
+                    }
+                    .font(KKFont.metaMedium)
+                    .foregroundStyle(KKTheme.textSecondary)
                     TextEditor(text: $content)
                         .font(KKFont.body)
                         .frame(height: 140)
@@ -1483,6 +1493,7 @@ private struct SnippetEditorSheet: View {
                 HStack(spacing: KKSpace.sm) {
                     Button("取消") { dismiss() }
                         .buttonStyle(KKSecondaryButtonStyle())
+                        .keyboardShortcut(.cancelAction)
                     Button("保存") {
                         if onSave(title, content) { dismiss() } else { saveFailed = true }
                     }

@@ -120,6 +120,7 @@ struct KKToolUnitTests {
         testWave7FanlessDeviceDetection(tempRoot: tempRoot)
 
         // Wave 8 Polish Regressions (StandLock Chinese IME + Anti-Paste, Repeated Pause/Break/Reset Cycles, MenuBar Mode Switch)
+        testRestPresentation()
         testWave8StandLockIMEConfirmationAndAntiPaste()
         testWave8StandLockRepeatedControlsAndBreakCycles(tempRoot: tempRoot)
         testWave8MenuBarStandLockPomodoroModeSwitching(tempRoot: tempRoot)
@@ -3442,6 +3443,48 @@ struct KKToolUnitTests {
             // Flip override back to true -> deviceSupportsFanControl becomes true
             ThermalFanModule.hardwareFanSupportOverrideForTesting = true
             expect(ThermalFanModule.deviceSupportsFanControl, "deviceSupportsFanControl respects true override")
+        }
+    }
+
+    static func testRestPresentation() {
+        MainActor.assumeIsolated {
+            var cfg = StandLockConfig(enforcementMode: .confirm)
+            func scene(_ remaining: Int, phase: PomodoroPhase? = nil, planned: Int = 120) -> RestPresentation {
+                RestPresentation(config: cfg, phase: phase, remaining: remaining, planned: planned)
+            }
+            expectEqual(scene(120).progress, 0, "Fresh break has an empty progress ring")
+            expectEqual(scene(60).progress, 0.5, "Halfway through a two-minute break")
+            expectEqual(scene(-1).progress, 1, "Overdue timer clamps at one")
+            expectEqual(scene(121).progress, 0, "Time over duration clamps at zero")
+            expectEqual(scene(0, planned: 0).total, 1, "Guard against zero division")
+            cfg.breakDurationSeconds = 300
+            expectEqual(scene(60).progress, 0.5, "Next duration change leaves the current dial intact")
+            expect(!scene(30).canSkip, "Confirm still requires the hold or the phrase")
+            cfg.enforcementMode = .strict
+            expect(!scene(30).canSkip, "Strict mode has no regular skip")
+            expect(scene(30, phase: .shortBreak).canSkip, "Short Pomodoro uses its own exit rule")
+            expect(scene(30, phase: .longBreak).canSkip, "Long Pomodoro uses its own exit rule")
+            expectEqual(scene(150, phase: .shortBreak).progress, 0.5, "Five-minute Pomodoro break")
+            expectEqual(scene(450, phase: .longBreak).progress, 0.5, "Fifteen-minute Pomodoro break")
+            cfg.pomodoroTaskLabel = "  示例任务  "
+            expectEqual(scene(10, phase: .longBreak).message, "示例任务", "Pomodoro shows its task")
+            cfg.enforcementMode = .gentle
+            expect(scene(30).canSkip, "Gentle mode keeps its ordinary skip")
+            cfg.customBreakMessage = "  "
+            expectEqual(scene(30).message, "", "Whitespace leaves no extra label")
+            let phrase = StandLockConfig.defaultConfirmationPhrase
+            func check(_ typed: String) -> StandLockModule.ConfirmationMatchResult {
+                StandLockModule.evaluateConfirmationInput(typed, target: phrase)
+            }
+            expectEqual(check("").hint, "0 / 23 字", "Empty field shows the target length")
+            expectEqual(check("我确认现有").hint, "第 5 字应为「在」", "Identify first wrong character")
+            expectEqual(check(phrase + "字").hint, "多输入了 1 字", "Extra input cannot appear complete")
+            expect(!check(phrase + "字").isExactMatch, "No acceptance with surplus characters")
+            expect(!check(phrase).hasError, "Exact match has no warning")
+            expectEqual(LeaderGridLayout.height(for: 0), 0, "No leader items")
+            expectEqual(LeaderGridLayout.height(for: 1), LeaderGridLayout.rowHeight, "A single row is compact")
+            expectEqual(LeaderGridLayout.height(for: 3), 84, "Odd item count still shows the last row")
+            expectEqual(LeaderGridLayout.height(for: 36), 360, "Large groups leave space for header and footer")
         }
     }
 

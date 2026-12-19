@@ -2393,8 +2393,7 @@ private struct FanScheduleRuleSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.lg) {
-            Text(existing == nil ? "添加定时调速规则" : "编辑定时调速规则")
-                .font(KKFont.title)
+            KKEditorHeading(title: existing == nil ? "添加定时调速规则" : "编辑定时调速规则", symbol: "fan", tint: .orange)
 
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
@@ -2507,6 +2506,7 @@ private struct FanScheduleRuleSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(KKSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     let curve: FanCurveConfig? = (mode == "curve")

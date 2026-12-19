@@ -4,6 +4,7 @@ import SwiftUI
 public struct StandLockView: View {
     @ObservedObject private var module: StandLockModule
     @ObservedObject private var settings = SettingsStore.shared
+    @State private var previewWindow: NSWindow?
     @State private var calendarPermissionDenied = false
 
     private static let hourOptions: [Int] = Array(0..<24)
@@ -34,24 +35,46 @@ public struct StandLockView: View {
                 exercisePreviewCard
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let closed = note.object as? NSWindow, closed === previewWindow { previewWindow = nil }
+        }
+        .onDisappear {
+            previewWindow?.close()
+            previewWindow = nil
+        }
     }
 
     // MARK: - Toolbar Mode Switcher
 
     private var modeSwitcherBar: some View {
-        KKSegmentedControl(
-            items: StandLockWorkMode.allCases,
-            selection: module.config.workMode,
-            onSelect: { module.switchWorkMode(to: $0) },
-            title: { $0.title },
-            icon: { $0.symbolName }
-        )
+        HStack {
+            KKSegmentedControl(
+                items: StandLockWorkMode.allCases,
+                selection: module.config.workMode,
+                onSelect: { module.switchWorkMode(to: $0) },
+                title: { $0.title },
+                icon: { $0.symbolName }
+            )
+            Spacer(minLength: 8)
+            Button {
+                previewWindow?.close()
+                let phase: PomodoroPhase? = module.isPomodoroMode
+                    ? (module.pomodoroPhase == .longBreak ? .longBreak : .shortBreak) : nil
+                let window = RestPreview.makeWindow(config: module.config, phase: phase, exercise: module.currentExercise)
+                previewWindow = window
+                window.makeKeyAndOrderFront(nil)
+            } label: {
+                Label("预览休息界面", systemImage: "eye").labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(KKSecondaryButtonStyle())
+            .help("在普通窗口预览，不改变计时和统计")
+        }
     }
 
     // MARK: - 1. Live Countdown Hero
 
     private var countdownHeroCard: some View {
-        let totalSecs = max(1, module.isBreakActive ? module.config.breakDurationSeconds : module.config.workIntervalSeconds)
+        let totalSecs = max(1, module.isBreakActive ? module.currentBreakPlannedDuration : module.config.workIntervalSeconds)
         let remainingSecs = module.isBreakActive ? module.breakRemainingSeconds : module.secondsUntilNextBreak
         let progress = min(1.0, max(0.0, 1.0 - Double(remainingSecs) / Double(totalSecs)))
 

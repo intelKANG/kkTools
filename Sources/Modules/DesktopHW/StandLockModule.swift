@@ -290,7 +290,7 @@ public struct StandLockExercise: Identifiable, Codable, Equatable, Sendable {
         StandLockExercise(
             id: "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C0A",
             title: "深呼吸",
-            description: "做 5 次深呼吸：吸气 4 秒，屏息 4 秒，呼气 4 秒。",
+            description: "吸气 4 秒，屏息 4 秒，呼气 4 秒。重复 2 次。",
             durationSeconds: 30,
             symbolName: "wind"
         ),
@@ -304,7 +304,7 @@ public struct StandLockExercise: Identifiable, Codable, Equatable, Sendable {
         StandLockExercise(
             id: "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C0C",
             title: "耸肩",
-            description: "把肩膀向耳朵方向耸起，保持 3 秒，然后放松。重复 10 次。",
+            description: "把肩膀向耳朵方向耸起，保持 3 秒，然后放松。重复 3 次。",
             durationSeconds: 15,
             symbolName: "figure.arms.open"
         ),
@@ -325,7 +325,7 @@ public struct StandLockExercise: Identifiable, Codable, Equatable, Sendable {
         StandLockExercise(
             id: "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C0F",
             title: "手指伸展",
-            description: "把手指尽量张开，保持 5 秒，然后握拳。重复 8 次。",
+            description: "把手指尽量张开，保持 5 秒，再轻轻握拳。重复 2 次。",
             durationSeconds: 15,
             symbolName: "hand.raised.fingers.spread"
         ),
@@ -360,7 +360,7 @@ public struct StandLockExercise: Identifiable, Codable, Equatable, Sendable {
         StandLockExercise(
             id: "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C14",
             title: "箱式呼吸",
-            description: "吸气 4 秒，屏息 4 秒，呼气 4 秒，屏息 4 秒。重复 3 次。",
+            description: "吸气 4 秒，屏息 4 秒，呼气 4 秒，屏息 4 秒。",
             durationSeconds: 30,
             symbolName: "lungs"
         ),
@@ -915,7 +915,7 @@ public final class StandLockModule: NSObject, ObservableObject, @preconcurrency 
     private var preBreakDismissedForCurrentCycle: Bool = false
     private var hasCreditedCurrentIdleEpisode: Bool = false
     private var pendingAutoCreditReturnToast: Bool = false
-    private var currentBreakPlannedDuration: Int = 120
+    private(set) var currentBreakPlannedDuration: Int = 120
 
     private var isScreenLocked: Bool = false
     private var screenLockedAt: Date?
@@ -2872,11 +2872,11 @@ private final class StandLockPreBreakHUDController {
             onTakeBreakNow: onTakeBreakNow,
             onSkip: onSkip
         )
-        let hostingView = NSHostingView(rootView: rootView)
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        let hostingView = KKGlassHostingView(rootView: rootView, cornerRadius: 26,
+                                             style: .regular, isInteractive: true, fallbackMaterial: .popover)
         let fitting = hostingView.fittingSize
-        let width = max(fitting.width, 410)
-        let height = max(fitting.height, 48)
+        let width = ceil(fitting.width)
+        let height = ceil(fitting.height)
 
         let screen = activeScreen()
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -2940,74 +2940,40 @@ private struct StandLockPreBreakHUDView: View {
     let onSkip: () -> Void
 
     var body: some View {
+        let seconds = max(0, module.secondsUntilNextBreak)
+        let progress = min(1, Double(seconds) / Double(max(1, module.config.preBreakNoticeSeconds)))
         HStack(spacing: 12) {
-            Image(systemName: "figure.stand")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color(nsColor: .controlAccentColor))
-
-            Text("\(max(0, module.secondsUntilNextBreak)) 秒后起身休息")
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color(nsColor: .labelColor))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 6) {
-                Button("推迟 5 分钟", action: onSnooze)
-                    .buttonStyle(StandLockHUDChipButtonStyle(isPrimary: false))
-                Button("立即休息", action: onTakeBreakNow)
-                    .buttonStyle(StandLockHUDChipButtonStyle(isPrimary: true))
-                Button("跳过", action: onSkip)
-                    .buttonStyle(StandLockHUDChipButtonStyle(isPrimary: false))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
             ZStack {
-                StandLockBackdropBlurView(material: .popover, blendingMode: .behindWindow, cornerRadius: 12)
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.85), lineWidth: 1)
+                Circle().stroke(.secondary.opacity(0.2), lineWidth: 2)
+                Circle().trim(from: 0, to: progress).stroke(KKTheme.media, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(seconds)").font(KKFont.sectionNumeric).minimumScaleFactor(0.7).padding(4)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        )
-    }
-}
-
-private struct StandLockHUDChipButtonStyle: ButtonStyle {
-    let isPrimary: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(isPrimary ? Color.white : Color(nsColor: .labelColor))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        isPrimary
-                            ? Color(nsColor: .controlAccentColor).opacity(configuration.isPressed ? 0.82 : 1.0)
-                            : Color(nsColor: .controlBackgroundColor).opacity(configuration.isPressed ? 0.7 : 0.95)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        isPrimary ? Color.clear : Color(nsColor: .separatorColor),
-                        lineWidth: 1
-                    )
-            )
+            .frame(width: 36, height: 36)
+            .accessibilityLabel("\(seconds) 秒后休息")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("即将休息").font(KKFont.section)
+                Text(StandLockModule.formatBreakDurationZH(module.config.breakDurationSeconds))
+                    .font(KKFont.metaMediumNumeric).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("推迟 5 分钟", action: onSnooze).buttonStyle(KKSecondaryButtonStyle())
+            Button("立即休息", action: onTakeBreakNow).buttonStyle(KKPrimaryButtonStyle())
+            Button(action: onSkip) {
+                Image(systemName: "forward.end.fill").font(KKFont.bodyMedium).frame(width: 26, height: 28)
+            }
+            .buttonStyle(.plain)
+            .help("跳过本次休息").accessibilityLabel("跳过本次休息")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(width: 400)
     }
 }
 
 // MARK: - Full-Screen Multi-Monitor Break Overlay (`StandLockOverlayController`)
 
 /// Borderless key-capable full-screen overlay window used during active breaks.
-private final class StandLockOverlayWindow: NSWindow {
+final class StandLockOverlayWindow: NSWindow {
     var onEscapeKey: (() -> Void)?
     var onEmergencyExitKey: (() -> Void)?
     private lazy var noPasteEditor: StandLockNoPasteFieldEditor = {
@@ -3268,339 +3234,20 @@ private struct StandLockBreakOverlayView: View {
     let onSnooze: () -> Void
     let onNextExercise: () -> Void
 
-    @State private var showConfirmPanel = false
-    @State private var typedPhrase = ""
-
-    private var totalSeconds: Int {
-        if isPomodoroBreak {
-            return max(1, module.config.pomodoroDurationSeconds(for: module.pomodoroPhase))
-        }
-        return max(1, module.config.breakDurationSeconds)
-    }
-
-    private var displayedRemainingSeconds: Int {
-        isPomodoroBreak ? module.pomodoroRemainingSeconds : module.breakRemainingSeconds
-    }
-
-    private var progress: Double {
-        let remaining = Double(max(0, displayedRemainingSeconds))
-        return min(1.0, max(0.0, 1.0 - remaining / Double(totalSeconds)))
-    }
-
-    private var overlayProgressColor: Color {
-        if isPomodoroBreak {
-            return module.pomodoroPhase == .longBreak
-                ? Color(red: 0.35, green: 0.55, blue: 0.98)
-                : Color(red: 0.18, green: 0.72, blue: 0.48)
-        }
-        return Color(red: 0.231, green: 0.510, blue: 0.965)
-    }
-
-    private var overlaySubtitleText: String {
-        if isPomodoroBreak {
-            let task = module.config.pomodoroTaskLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            return task.isEmpty ? "放松片刻，准备进入下一轮专注" : "当前任务：\(task)"
-        }
-        return module.config.customBreakMessage
-    }
-
-    private var targetConfirmationPhrase: String {
-        module.config.effectiveConfirmationPhrase
-    }
-
-    private var confirmationMatch: StandLockModule.ConfirmationMatchResult {
-        StandLockModule.evaluateConfirmationInput(typedPhrase, target: targetConfirmationPhrase)
-    }
-
-    private var phraseMatches: Bool {
-        confirmationMatch.isExactMatch
-    }
-
-    private var confirmationStatusText: String {
-        let match = confirmationMatch
-        if match.isExactMatch {
-            return "已匹配 \(match.targetCount) / \(match.targetCount) 字 · 可点击确认跳过"
-        }
-        if let expected = match.firstMismatchCharacter {
-            return "已匹配 \(match.matchedPrefixCount) / \(match.targetCount) 字（第 \(match.matchedPrefixCount + 1) 字应为「\(expected)」）· 禁止粘贴"
-        }
-        return "已匹配 \(match.matchedPrefixCount) / \(match.targetCount) 字 · 禁止粘贴"
-    }
-
     var body: some View {
-        ZStack {
-            // Calm dark translucent frosted backdrop
-            StandLockBackdropBlurView(material: .fullScreenUI, blendingMode: .behindWindow, cornerRadius: nil)
-                .ignoresSafeArea()
-
-            Color.black.opacity(0.62)
-                .ignoresSafeArea()
-
-            VStack(spacing: 24) {
-                Spacer(minLength: 24)
-
-                // Top header chip
-                HStack(spacing: 8) {
-                    Image(systemName: isPomodoroBreak ? "timer" : "figure.stand")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(
-                        isPomodoroBreak
-                            ? "番茄钟 · \(module.pomodoroPhase.title)"
-                            : "久坐提醒 · \(module.config.enforcementMode.title)"
-                    )
-                    .font(.system(size: 13, weight: .medium))
-                }
-                .foregroundStyle(Color.white.opacity(0.75))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(Color.white.opacity(0.10))
-                )
-
-                // Large calm tabular-nums countdown
-                Text(StandLockModule.formatCompactBreakCountdown(displayedRemainingSeconds))
-                    .font(.system(size: 84, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Color.white)
-                    .contentTransition(.numericText())
-
-                // Progress bar
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.16))
-                        Capsule()
-                            .fill(overlayProgressColor)
-                            .frame(width: max(6, geo.size.width * progress))
-                            .animation(.linear(duration: 0.9), value: progress)
-                    }
-                }
-                .frame(width: 320, height: 6)
-
-                if !overlaySubtitleText.isEmpty {
-                    Text(overlaySubtitleText)
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.78))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 460)
-                }
-
-                // Guided stretch exercise card
-                if module.config.showExerciseGuide {
-                    exerciseCard
-                }
-
-                // Controls only on primary display
-                if isPrimaryDisplay {
-                    enforcementControls
-                        .padding(.top, 4)
-                }
-
-                Spacer(minLength: 24)
-
-                // Discreet footer hint
-                footerHint
-                    .padding(.bottom, 22)
-            }
-            .padding(.horizontal, 36)
-        }
-    }
-
-    private var exerciseCard: some View {
-        let ex = module.currentExercise
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: ex.symbolName)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.38, green: 0.65, blue: 1.0))
-                    .frame(width: 32, height: 32)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.10))
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(ex.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                    Text("建议时长 \(ex.durationSeconds) 秒")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.62))
-                }
-
-                Spacer(minLength: 12)
-
-                if isPrimaryDisplay {
-                    Button(action: onNextExercise) {
-                        Label("换一个动作", systemImage: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.white.opacity(0.12))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Text(ex.description)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(Color.white.opacity(0.86))
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(18)
-        .frame(maxWidth: 480, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private var enforcementControls: some View {
-        if isPomodoroBreak {
-            Button("跳过本次休息", action: onSkip)
-                .buttonStyle(StandLockOverlayButtonStyle(prominent: true))
-        } else {
-            switch module.config.enforcementMode {
-        case .gentle:
-            HStack(spacing: 12) {
-                Button("推迟 5 分钟", action: onSnooze)
-                    .buttonStyle(StandLockOverlayButtonStyle(prominent: false))
-                Button("跳过本次", action: onSkip)
-                    .buttonStyle(StandLockOverlayButtonStyle(prominent: true))
-            }
-
-        case .confirm:
-            VStack(spacing: 12) {
-                if !showConfirmPanel {
-                    Button("想要跳过本次休息") {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            showConfirmPanel = true
-                        }
-                    }
-                    .buttonStyle(StandLockOverlayButtonStyle(prominent: false))
-                } else {
-                    let target = targetConfirmationPhrase
-                    VStack(spacing: 12) {
-                        Text("请逐字手动输入下方确认语（禁止粘贴），或持续长按按钮 \(Int(StandLockConfig.holdToSkipDurationSeconds)) 秒以跳过")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.75))
-                            .multilineTextAlignment(.center)
-
-                        Text(target)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.95))
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: 440)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.white.opacity(0.07))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                            )
-
-                        HStack(spacing: 8) {
-                            NoPasteSkipTextField(
-                                text: $typedPhrase,
-                                placeholder: "请手动输入上方 \(target.count) 字确认语…",
-                                onSubmit: { liveText in
-                                    typedPhrase = liveText
-                                    if StandLockModule.evaluateConfirmationInput(liveText, target: target).isExactMatch {
-                                        onSkip()
-                                    }
-                                }
-                            )
-                            .frame(width: 340, height: 28)
-
-                            Button("确认跳过") {
-                                if phraseMatches {
-                                    onSkip()
-                                }
-                            }
-                            .buttonStyle(StandLockOverlayButtonStyle(prominent: true))
-                            .disabled(!phraseMatches)
-                        }
-
-                        Text(confirmationStatusText)
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(phraseMatches ? Color.green.opacity(0.9) : Color.white.opacity(0.58))
-
-                        // Native AppKit 10-second press-and-hold button (immune to RunLoop eventTracking & 1Hz SwiftUI redraws)
-                        StandLockHoldToSkipButton(
-                            duration: StandLockConfig.holdToSkipDurationSeconds,
-                            onComplete: onSkip
-                        )
-                        .frame(width: 280, height: 36)
-                    }
-                    .padding(18)
-                    .frame(maxWidth: 480)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                    )
-                }
-            }
-
-        case .strict:
-            HStack(spacing: 6) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("严格锁屏中，请享受片刻放松")
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .foregroundStyle(Color.white.opacity(0.75))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                Capsule()
-                    .fill(Color.white.opacity(0.10))
-            )
-        }
-        }
-    }
-
-    private var footerHint: some View {
-        Group {
-            if isPomodoroBreak {
-                Text("按 ESC 或点击上方按钮可一键跳过本次休息")
-            } else {
-                switch module.config.enforcementMode {
-                case .gentle:
-                    Text("按 ESC 可立即跳过本次休息")
-                case .confirm:
-                    Text("手动输入确认语或长按 10 秒可跳过 · 紧急退出 ⌘⌥⇧ESC")
-                case .strict:
-                    Text("倒计时结束后自动解锁 · 紧急安全退出 ⌘⌥⇧ESC")
-                }
-            }
-        }
-        .font(.system(size: 11, weight: .regular))
-        .foregroundStyle(Color.white.opacity(0.45))
+        let state = RestPresentation(config: module.config,
+                                     phase: isPomodoroBreak ? module.pomodoroPhase : nil,
+                                     remaining: isPomodoroBreak ? module.pomodoroRemainingSeconds : module.breakRemainingSeconds,
+                                     planned: module.currentBreakPlannedDuration)
+        RestOverlay(state: state, exercise: module.currentExercise, primary: isPrimaryDisplay,
+                    onSkip: onSkip, onSnooze: onSnooze, onNextExercise: onNextExercise)
     }
 }
 
 // MARK: - Native AppKit 10-Second Hold-to-Skip Control
 
 @MainActor
-private final class StandLockHoldToSkipNSView: NSView {
+final class StandLockHoldToSkipNSView: NSView {
     var duration: TimeInterval = StandLockConfig.holdToSkipDurationSeconds
     var onComplete: (() -> Void)?
 
@@ -3661,7 +3308,7 @@ private final class StandLockHoldToSkipNSView: NSView {
         cancelledByDragOut = false
         hasTriggered = false
         isHolding = true
-        holdStartTime = CFAbsoluteTimeGetCurrent()
+        holdStartTime = ProcessInfo.processInfo.systemUptime
         progress = 0
         remainingSeconds = max(0.5, duration)
         startTimer()
@@ -3698,7 +3345,7 @@ private final class StandLockHoldToSkipNSView: NSView {
     private func onHoldTick() {
         guard isHolding, !hasTriggered else { return }
         let total = max(0.5, duration)
-        let elapsed = max(0, CFAbsoluteTimeGetCurrent() - holdStartTime)
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - holdStartTime)
         if elapsed > 0.18 && (NSEvent.pressedMouseButtons & 1) == 0 {
             cancelHold(draggedOut: false)
             return
@@ -3738,7 +3385,7 @@ private final class StandLockHoldToSkipNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let radius: CGFloat = 8
+        let radius = rect.height / 2
         let clipPath = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         NSGraphicsContext.saveGraphicsState()
@@ -3748,10 +3395,10 @@ private final class StandLockHoldToSkipNSView: NSView {
         NSColor.white.withAlphaComponent(isHolding ? 0.16 : 0.11).setFill()
         rect.fill()
 
-        // Smooth orange progress fill
+        // Dark enough to keep the white countdown legible.
         if progress > 0.001 {
             let fillRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width * progress, height: rect.height)
-            NSColor.systemOrange.withAlphaComponent(0.62).setFill()
+            NSColor(srgbRed: 0.05, green: 0.44, blue: 0.40, alpha: 1).setFill()
             fillRect.fill()
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -3806,12 +3453,15 @@ private final class StandLockHoldToSkipNSView: NSView {
     }
 }
 
-private struct StandLockHoldToSkipButton: NSViewRepresentable {
+struct StandLockHoldToSkipButton: NSViewRepresentable {
     let duration: TimeInterval
     let onComplete: () -> Void
 
     func makeNSView(context: Context) -> StandLockHoldToSkipNSView {
         let view = StandLockHoldToSkipNSView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.button)
+        view.setAccessibilityLabel("长按 10 秒跳过，或使用下方输入框")
         view.duration = duration
         view.onComplete = onComplete
         return view
@@ -3888,6 +3538,11 @@ public final class StandLockNoPasteFieldEditor: NSTextView {
         notifyLiveTextChanged()
     }
 
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        notifyLiveTextChanged()
+    }
+
     public override func unmarkText() {
         super.unmarkText()
         notifyLiveTextChanged()
@@ -3957,7 +3612,7 @@ public final class StandLockNoPasteFieldEditor: NSTextView {
     }
 }
 
-private final class NoPasteNSTextField: NSTextField {
+final class NoPasteNSTextField: NSTextField {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         unregisterDraggedTypes()
@@ -3980,8 +3635,9 @@ private final class NoPasteNSTextField: NSTextField {
     }
 }
 
-private struct NoPasteSkipTextField: NSViewRepresentable {
+struct NoPasteSkipTextField: NSViewRepresentable {
     @Binding var text: String
+    @Binding var composing: Bool
     let placeholder: String
     let onSubmit: (String) -> Void
 
@@ -3992,6 +3648,10 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
     func makeNSView(context: Context) -> NoPasteNSTextField {
         let field = NoPasteNSTextField()
         field.placeholderString = placeholder
+        field.appearance = NSAppearance(named: .darkAqua)
+        field.controlSize = .large
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityLabel("手动输入确认语")
         field.isBordered = true
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
@@ -4020,30 +3680,16 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
         }
 
         // Attach live editor callback & NEVER clobber active user editing during 1 Hz countdown ticks.
-        if let editor = nsView.currentEditor() as? StandLockNoPasteFieldEditor {
-            context.coordinator.bind(editor: editor)
-            if !editor.hasMarkedText() {
-                let liveText = editor.string
-                if liveText != text {
-                    DispatchQueue.main.async {
-                        if self.text != liveText {
-                            self.text = liveText
-                        }
-                    }
-                }
-            }
-            return
-        }
-
         if let editor = nsView.currentEditor() as? NSTextView {
-            if !editor.hasMarkedText() {
-                let liveText = editor.string
-                if liveText != text {
-                    DispatchQueue.main.async {
-                        if self.text != liveText {
-                            self.text = liveText
-                        }
-                    }
+            if let guarded = editor as? StandLockNoPasteFieldEditor {
+                context.coordinator.bind(editor: guarded)
+            }
+            if editor.hasMarkedText() != composing || editor.string != text {
+                DispatchQueue.main.async { [weak nsView, weak editor] in
+                    // A newer IME commit can arrive before the next run loop.
+                    guard let editor, nsView?.currentEditor() === editor else { return }
+                    self.text = editor.string
+                    self.composing = editor.hasMarkedText()
                 }
             }
             return
@@ -4063,47 +3709,31 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
         }
 
         func bind(editor: StandLockNoPasteFieldEditor) {
-            editor.onLiveTextChanged = { [weak self] liveString in
-                self?.syncText(liveString)
+            editor.onLiveTextChanged = { [weak self, weak editor] liveString in
+                self?.syncText(liveString, marked: editor?.hasMarkedText() == true)
             }
         }
 
-        private func syncText(_ liveString: String) {
-            if parent.text != liveString {
-                parent.text = liveString
-            }
+        private func syncText(_ liveString: String, marked: Bool = false) {
+            if parent.text != liveString { parent.text = liveString }
+            if parent.composing != marked { parent.composing = marked }
         }
 
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            if let editor = obj.userInfo?["NSFieldEditor"] as? StandLockNoPasteFieldEditor {
-                bind(editor: editor)
-                syncText(editor.string)
-            } else if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
-                syncText(editor.string)
-            }
-        }
+        func controlTextDidBeginEditing(_ obj: Notification) { controlTextDidChange(obj) }
 
         func controlTextDidChange(_ obj: Notification) {
-            if let editor = obj.userInfo?["NSFieldEditor"] as? StandLockNoPasteFieldEditor {
-                bind(editor: editor)
-                syncText(editor.string)
-                return
-            }
-            if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
-                syncText(editor.string)
-                return
-            }
-            if let field = obj.object as? NSTextField {
+            let field = obj.object as? NSTextField
+            let current = obj.userInfo?["NSFieldEditor"] as? NSTextView ?? field?.currentEditor() as? NSTextView
+            if let editor = current {
+                if let guarded = editor as? StandLockNoPasteFieldEditor { bind(editor: guarded) }
+                syncText(editor.string, marked: editor.hasMarkedText())
+            } else if let field {
                 syncText(field.stringValue)
             }
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
-            if let editor = obj.userInfo?["NSFieldEditor"] as? NSTextView {
-                syncText(editor.string)
-            } else if let field = obj.object as? NSTextField {
-                syncText(field.stringValue)
-            }
+            if let field = obj.object as? NSTextField { syncText(field.stringValue) }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -4117,59 +3747,6 @@ private struct NoPasteSkipTextField: NSViewRepresentable {
                 return true
             }
             return false
-        }
-    }
-}
-
-private struct StandLockOverlayButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    let prominent: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Color.white.opacity(isEnabled ? 1.0 : 0.4))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        prominent
-                            ? Color(red: 0.231, green: 0.510, blue: 0.965).opacity(isEnabled ? (configuration.isPressed ? 0.78 : 0.95) : 0.35)
-                            : Color.white.opacity(configuration.isPressed ? 0.20 : 0.12)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.white.opacity(prominent ? 0.0 : 0.18), lineWidth: 1)
-            )
-    }
-}
-
-private struct StandLockBackdropBlurView: NSViewRepresentable {
-    let material: NSVisualEffectView.Material
-    let blendingMode: NSVisualEffectView.BlendingMode
-    let cornerRadius: CGFloat?
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        configure(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        configure(nsView)
-    }
-
-    private func configure(_ view: NSVisualEffectView) {
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .active
-        if let radius = cornerRadius, radius > 0 {
-            view.wantsLayer = true
-            view.layer?.cornerRadius = radius
-            view.layer?.cornerCurve = .continuous
-            view.layer?.masksToBounds = true
         }
     }
 }

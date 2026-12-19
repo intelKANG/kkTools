@@ -1830,3 +1830,25 @@ enum ToolSymbolPalette {
         }
     }
 }
+
+/// Shared heading for secondary editors and configuration popovers.
+struct KKEditorHeading: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: KKSpace.sm) {
+            Image(systemName: symbol)
+                .font(.system(size: compact ? 13 : 16, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: compact ? 26 : 32, height: compact ? 26 : 32)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: compact ? 8 : 10))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(compact ? KKFont.section : KKFont.title)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+}

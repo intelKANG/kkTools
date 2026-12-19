@@ -1026,8 +1026,7 @@ private struct DirectShortcutEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            Text(existing == nil ? "添加直达快捷键" : "编辑直达快捷键")
-                .font(KKFont.section)
+            KKEditorHeading(title: existing == nil ? "添加直达快捷键" : "编辑直达快捷键", symbol: "command", tint: .indigo)
 
             VStack(alignment: .leading, spacing: KKSpace.sm) {
                 Text("动作类型")
@@ -1095,6 +1094,7 @@ private struct DirectShortcutEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(KKSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     let saved = DirectShortcutItem(
                         id: existing?.id ?? UUID(),
@@ -1155,8 +1155,7 @@ private struct LeaderNodeEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.md) {
-            Text(existing == nil ? (isGroup ? "新建分组" : "新建快捷动作") : "编辑条目")
-                .font(KKFont.section)
+            KKEditorHeading(title: existing == nil ? (isGroup ? "新建分组" : "新建快捷动作") : "编辑条目", symbol: "square.grid.2x2", tint: .indigo)
 
             if existing == nil {
                 KKSegmentedControl(
@@ -1253,6 +1252,7 @@ private struct LeaderNodeEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(KKSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     let saved = LeaderNode(
                         id: existing?.id ?? UUID(),

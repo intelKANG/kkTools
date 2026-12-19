@@ -1567,6 +1567,14 @@ private extension QuickShortcutsModule {
 
 // MARK: - LeaderKey Overlay SwiftUI View
 
+enum LeaderGridLayout {
+    static let rowHeight: CGFloat = 38
+    static func height(for count: Int) -> CGFloat {
+        let rows = min(8, (max(0, count) + 1) / 2)
+        return CGFloat(rows) * rowHeight + CGFloat(max(0, rows - 1)) * KKSpace.sm
+    }
+}
+
 private struct LeaderKeyOverlayView: View {
     @ObservedObject var state: LeaderKeyOverlayState
     let onSelectNode: (LeaderNode) -> Void
@@ -1601,6 +1609,10 @@ private struct LeaderKeyOverlayView: View {
 
                 Spacer(minLength: KKSpace.sm)
 
+                Text("\(items.count) 项")
+                    .font(KKFont.metaNumeric)
+                    .foregroundStyle(KKTheme.textSecondary)
+                    .fixedSize()
                 if state.groupStack.count > 1 {
                     Button(action: onBack) {
                         Text("返回")
@@ -1629,16 +1641,23 @@ private struct LeaderKeyOverlayView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
             } else {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: KKSpace.sm), GridItem(.flexible(), spacing: KKSpace.sm)],
-                    spacing: KKSpace.sm
-                ) {
-                    ForEach(items) { node in
-                        LeaderOverlayItemRow(node: node, cornerRadius: tileRadius) {
-                            onSelectNode(node)
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: KKSpace.sm), GridItem(.flexible(), spacing: KKSpace.sm)],
+                        spacing: KKSpace.sm
+                    ) {
+                        ForEach(items) { node in
+                            LeaderOverlayItemRow(node: node, cornerRadius: tileRadius) {
+                                onSelectNode(node)
+                            }
+                            .frame(height: LeaderGridLayout.rowHeight)
                         }
                     }
+                    .padding(.trailing, items.count > 16 ? 10 : 0)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: LeaderGridLayout.height(for: items.count))
+                .id(state.currentGroup?.id)
             }
 
             HStack(spacing: KKSpace.sm) {
@@ -1659,6 +1678,7 @@ private struct LeaderKeyOverlayView: View {
         }
         .padding(14)
         .frame(width: 420)
+        .background(KKTheme.surfaceBackground.opacity(0.55), in: RoundedRectangle(cornerRadius: KKSpace.radiusFloatingPanel))
     }
 }
 

@@ -375,8 +375,7 @@ private struct WolDeviceEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.lg) {
             HStack(alignment: .center) {
-                Text(existing == nil ? "添加局域网设备" : "编辑局域网设备")
-                    .font(KKFont.title)
+                KKEditorHeading(title: existing == nil ? "添加局域网设备" : "编辑局域网设备", symbol: "network", tint: .green)
                 Spacer()
                 Button {
                     triggerARPScan()
@@ -432,6 +431,7 @@ private struct WolDeviceEditorSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(KKSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("保存") {
                     save()
                 }

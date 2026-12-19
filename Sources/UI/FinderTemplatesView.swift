@@ -441,8 +441,7 @@ private struct NewBlankTemplateSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KKSpace.lg) {
-            Text("新建模板")
-                .font(KKFont.title)
+            KKEditorHeading(title: "新建模板", symbol: "doc.badge.plus", tint: .blue)
 
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 VStack(alignment: .leading, spacing: KKSpace.xs) {
@@ -505,6 +504,7 @@ private struct NewBlankTemplateSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(KKSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("创建") {
                     do {
                         try onSave(filename, content)
