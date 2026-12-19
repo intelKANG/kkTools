@@ -405,7 +405,10 @@ private struct ClipboardSpotlightView: View {
                             onCopyOnly: { copySelected(plainTextOnly: false) },
                             onCopyPlainOnly: { copySelected(plainTextOnly: true) },
                             onTogglePin: {
-                                module.togglePin(id: current.id)
+                                guard module.togglePin(id: current.id) else {
+                                    HUDToast.shared.show("操作未完成，请重试", style: .error)
+                                    return
+                                }
                                 refreshResults()
                             },
                             onEdit: (current.isPinned && current.contentType == .text) ? {
@@ -459,21 +462,23 @@ private struct ClipboardSpotlightView: View {
         }
         .sheet(isPresented: $showingNewSnippet) {
             SnippetEditorSheet(existing: nil) { title, text in
-                _ = module.createSnippet(title: title, text: text)
+                guard module.createSnippet(title: title, text: text) != nil else { return false }
                 refreshResults()
                 HUDToast.shared.show("已保存常用片段", style: .success)
+                return true
             }
         }
         .sheet(item: $editingSnippetItem) { target in
             SnippetEditorSheet(existing: target) { title, text in
                 let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                module.updateSnippet(
+                guard module.updateSnippet(
                     id: target.id,
                     title: trimmedTitle.isEmpty ? nil : trimmedTitle,
                     text: text
-                )
+                ) else { return false }
                 refreshResults()
                 HUDToast.shared.show("已更新常用片段", style: .success)
+                return true
             }
         }
         .alert("删除置顶片段", isPresented: Binding(
@@ -483,7 +488,10 @@ private struct ClipboardSpotlightView: View {
             Button("取消", role: .cancel) { confirmingDeletePinned = nil }
             Button("删除", role: .destructive) {
                 if let target = confirmingDeletePinned {
-                    module.deleteItem(id: target.id)
+                    guard module.deleteItem(id: target.id) else {
+                        HUDToast.shared.show("操作未完成，请重试", style: .error)
+                        return
+                    }
                     refreshResults()
                     HUDToast.shared.show("已删除置顶片段", style: .info)
                 }
@@ -517,7 +525,10 @@ private struct ClipboardSpotlightView: View {
         if item.isPinned {
             confirmingDeletePinned = item
         } else {
-            module.deleteItem(id: item.id)
+            guard module.deleteItem(id: item.id) else {
+                HUDToast.shared.show("操作未完成，请重试", style: .error)
+                return
+            }
             refreshResults()
         }
     }
@@ -661,7 +672,10 @@ public struct ClipboardView: View {
                                         }
                                     },
                                     onTogglePin: {
-                                        module.togglePin(id: selected.id)
+                                        guard module.togglePin(id: selected.id) else {
+                                            HUDToast.shared.show("操作未完成，请重试", style: .error)
+                                            return
+                                        }
                                         refreshItems()
                                     },
                                     onEdit: (selected.isPinned && selected.contentType == .text) ? {
@@ -671,7 +685,10 @@ public struct ClipboardView: View {
                                         if selected.isPinned {
                                             confirmingDeletePinned = selected
                                         } else {
-                                            module.deleteItem(id: selected.id)
+                                            guard module.deleteItem(id: selected.id) else {
+                                                HUDToast.shared.show("操作未完成，请重试", style: .error)
+                                                return
+                                            }
                                             refreshItems()
                                         }
                                     }
@@ -696,21 +713,23 @@ public struct ClipboardView: View {
         .onChange(of: module.recentItems) { _, _ in refreshItems() }
         .sheet(isPresented: $showingNewSnippet) {
             SnippetEditorSheet(existing: nil) { title, text in
-                _ = module.createSnippet(title: title, text: text)
+                guard module.createSnippet(title: title, text: text) != nil else { return false }
                 refreshItems()
                 HUDToast.shared.show("已保存常用片段", style: .success)
+                return true
             }
         }
         .sheet(item: $editingSnippetItem) { target in
             SnippetEditorSheet(existing: target) { title, text in
                 let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                module.updateSnippet(
+                guard module.updateSnippet(
                     id: target.id,
                     title: trimmedTitle.isEmpty ? nil : trimmedTitle,
                     text: text
-                )
+                ) else { return false }
                 refreshItems()
                 HUDToast.shared.show("已更新常用片段", style: .success)
+                return true
             }
         }
         .alert("删除置顶片段", isPresented: Binding(
@@ -720,7 +739,10 @@ public struct ClipboardView: View {
             Button("取消", role: .cancel) { confirmingDeletePinned = nil }
             Button("删除", role: .destructive) {
                 if let target = confirmingDeletePinned {
-                    module.deleteItem(id: target.id)
+                    guard module.deleteItem(id: target.id) else {
+                        HUDToast.shared.show("操作未完成，请重试", style: .error)
+                        return
+                    }
                     refreshItems()
                     HUDToast.shared.show("已删除置顶片段", style: .info)
                 }
@@ -733,7 +755,10 @@ public struct ClipboardView: View {
         .alert("清空未置顶历史", isPresented: $confirmingClear) {
             Button("取消", role: .cancel) {}
             Button("清空历史", role: .destructive) {
-                module.clearHistory(keepPinned: true)
+                guard module.clearHistory(keepPinned: true) else {
+                    HUDToast.shared.show("操作未完成，请重试", style: .error)
+                    return
+                }
                 refreshItems()
                 HUDToast.shared.show("已清空未置顶剪贴板历史", style: .info)
             }
@@ -1403,7 +1428,8 @@ private struct SnippetEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existing: ClipboardItem?
-    let onSave: (String, String) -> Void
+    let onSave: (String, String) -> Bool
+    @State private var saveFailed = false
 
     @State private var title: String = ""
     @State private var content: String = ""
@@ -1448,8 +1474,7 @@ private struct SnippetEditorSheet: View {
                     Button("取消") { dismiss() }
                         .buttonStyle(KKSecondaryButtonStyle())
                     Button("保存") {
-                        onSave(title, content)
-                        dismiss()
+                        if onSave(title, content) { dismiss() } else { saveFailed = true }
                     }
                     .buttonStyle(KKPrimaryButtonStyle())
                     .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1458,6 +1483,11 @@ private struct SnippetEditorSheet: View {
         }
         .padding(KKSpace.xl)
         .frame(width: 440)
+        .alert("片段未保存", isPresented: $saveFailed) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请检查是否已有相同的置顶内容、原片段是否仍在，以及磁盘空间是否足够。")
+        }
         .onAppear {
             if let existing {
                 title = existing.snippetTitle ?? ""

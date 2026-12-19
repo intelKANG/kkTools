@@ -768,6 +768,10 @@ public final class AppUpdater: ObservableObject {
                     return .failure(KKError("更新包 Bundle ID 校验失败"))
                 }
 
+                guard let version = plistObj["CFBundleShortVersionString"] as? String,
+                      version == release.version else {
+                    return .failure(KKError("下载的更新包版本与发布版本不一致"))
+                }
                 let verifyArgs = Self.codesignVerifyArguments(forAppAt: appURL.path, expectedTeamID: expectedTeamID)
                 let signRes = SubprocessRunner.run("/usr/bin/codesign", arguments: verifyArgs, timeout: 30)
                 guard signRes.exitCode == 0 else {
@@ -867,7 +871,7 @@ public final class AppUpdater: ObservableObject {
         OLD_PID=\(pid)
         SRC_APP=\(Self.shellQuote(sourceURL.path))
         DST_APP=\(Self.shellQuote(targetURL.path))
-        BAK_APP="${DST_APP}.bak"
+        BAK_APP="${DST_APP}.bak-\(UUID().uuidString)"
         STAGING_DIR=\(Self.shellQuote(stagingRoot.path))
 
         i=0
@@ -876,7 +880,9 @@ public final class AppUpdater: ObservableObject {
             i=$((i + 1))
         done
 
-        rm -rf "$BAK_APP"
+        if kill -0 "$OLD_PID" 2>/dev/null || [ -e "$BAK_APP" ] || [ -L "$BAK_APP" ]; then
+            exit 1
+        fi
         if [ -d "$DST_APP" ]; then
             mv "$DST_APP" "$BAK_APP"
         fi

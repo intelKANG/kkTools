@@ -564,6 +564,8 @@ public final class SettingsStore: ObservableObject {
     private let configURL: URL
     private let finderMirrorURL: URL
     private var isLoaded = false
+    private var needsOriginalBackup = false
+    @Published public private(set) var saveFailed = false
     private var isSyncingMenuBar = false
     private let snapshotLock = NSLock()
     private nonisolated(unsafe) var _snapshot: SettingsSnapshot
@@ -578,12 +580,7 @@ public final class SettingsStore: ObservableObject {
         if let parsed = Self.loadSnapshot(from: resolvedConfig) {
             loaded = parsed
         } else {
-            if FileManager.default.fileExists(atPath: resolvedConfig.path) {
-                let timestamp = Int(Date().timeIntervalSince1970)
-                let backupName = "\(resolvedConfig.lastPathComponent).corrupt.\(timestamp).bak"
-                let backupURL = resolvedConfig.deletingLastPathComponent().appendingPathComponent(backupName)
-                try? FileManager.default.copyItem(at: resolvedConfig, to: backupURL)
-            }
+            needsOriginalBackup = FileManager.default.fileExists(atPath: resolvedConfig.path)
             loaded = SettingsSnapshot.makeDefault()
         }
         self._snapshot = loaded
@@ -653,12 +650,29 @@ public final class SettingsStore: ObservableObject {
         snapshotLock.unlock()
 
         let parent = configURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(snap) {
-            try? data.write(to: configURL, options: .atomic)
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            if needsOriginalBackup {
+                guard (try configURL.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+                    throw KKError("配置路径不是普通文件")
+                }
+                let backup = parent.appendingPathComponent("\(configURL.lastPathComponent).corrupt.\(UUID().uuidString).bak")
+                try fm.copyItem(at: configURL, to: backup)
+                needsOriginalBackup = false
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(snap).write(to: configURL, options: .atomic)
+            if saveFailed { saveFailed = false }
+        } catch {
+            if !saveFailed {
+                saveFailed = true
+                NotificationCenter.default.post(name: .kkShowHUD, object: nil, userInfo: [
+                    "title": "设置尚未写入磁盘", "subtitle": "请检查磁盘空间和写入权限后重试", "style": "error"
+                ])
+            }
+            return
         }
         if syncFinder {
             syncFinderMirror(using: snap)

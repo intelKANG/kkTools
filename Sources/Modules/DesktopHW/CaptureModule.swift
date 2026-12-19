@@ -211,8 +211,10 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
                     let target = (args["target"] as? String) ?? "active_window"
                     let captured = try await self.captureActiveOrMain(preferScreen: target == "main_screen")
                     let ts = Int(Date().timeIntervalSince1970)
-                    let outURL = URL(fileURLWithPath: "/tmp/kktool_capture_\(ts).png")
-                    try Self.writePNG(captured.image, to: outURL, scaleFactor: captured.scaleFactor)
+                    let preferred = URL(fileURLWithPath: "/tmp/kktool_capture_\(ts).png")
+                    let outURL = try PreservingFile.create(at: preferred, numbered: true) {
+                        try Self.writePNG(captured.image, to: $0, scaleFactor: captured.scaleFactor)
+                    }
                     return [
                         "path": outURL.path,
                         "width": captured.image.width,
@@ -665,9 +667,11 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
     private func saveImageToDefaultDirectory(_ cgImage: CGImage, scaleFactor: CGFloat) {
         let dirURL = URL(fileURLWithPath: config.saveDirectoryPath, isDirectory: true)
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-        let targetURL = dirURL.appendingPathComponent(defaultFileName(format: config.imageFormat))
+        let preferred = dirURL.appendingPathComponent(defaultFileName(format: config.imageFormat))
         do {
-            try CaptureRenderer.writeImage(cgImage, to: targetURL, format: config.imageFormat, scaleFactor: scaleFactor)
+            let targetURL = try PreservingFile.create(at: preferred, numbered: true) {
+                try CaptureRenderer.writeImage(cgImage, to: $0, format: config.imageFormat, scaleFactor: scaleFactor)
+            }
             playFeedbackSoundIfEnabled()
             Self.postHUD(title: "截图已保存", subtitle: targetURL.lastPathComponent)
         } catch {
@@ -698,10 +702,12 @@ public final class CaptureModule: ObservableObject, @preconcurrency KKModule {
     }
 
     private func shareViaAirDrop(_ cgImage: CGImage, scaleFactor: CGFloat) {
-        let tmpURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let preferred = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent(defaultFileName(format: config.imageFormat))
         do {
-            try CaptureRenderer.writeImage(cgImage, to: tmpURL, format: config.imageFormat, scaleFactor: scaleFactor)
+            let tmpURL = try PreservingFile.create(at: preferred, numbered: true) {
+                try CaptureRenderer.writeImage(cgImage, to: $0, format: config.imageFormat, scaleFactor: scaleFactor)
+            }
             guard let service = NSSharingService(named: .sendViaAirDrop) else {
                 Self.postHUD(title: "隔空投送不可用", subtitle: nil)
                 return

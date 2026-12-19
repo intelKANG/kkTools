@@ -1260,11 +1260,10 @@ public final class WallpaperModule: NSObject, ObservableObject, @preconcurrency 
                     let shortId = String(Self.sanitizedFileStem(item.id).prefix(10))
                     let fileName = "\(safeCreator)-\(shortId).jpg"
                     let destination = saveDir.appendingPathComponent(fileName)
-                    if fm.fileExists(atPath: destination.path) {
-                        try fm.removeItem(at: destination)
+                    if fm.contentsEqual(atPath: sourceJPEG.path, andPath: destination.path) { return destination }
+                    return try PreservingFile.create(at: destination, numbered: true) {
+                        try fm.copyItem(at: sourceJPEG, to: $0)
                     }
-                    try fm.copyItem(at: sourceJPEG, to: destination)
-                    return destination
                 }.value
 
                 self.postHUD("已保存原图至图片目录", subtitle: savedURL.lastPathComponent, style: "success")

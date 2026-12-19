@@ -343,9 +343,8 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
                     guard let text = args["text"] as? String else {
                         throw KKError("Missing required parameter: text", code: -32602)
                     }
-                    await MainActor.run {
-                        self.copyText(text, record: true)
-                    }
+                    let copied = await MainActor.run { self.copyText(text, record: true) }
+                    guard copied else { throw KKError("剪贴板写入失败") }
                     return [
                         "copied": true,
                         "length": text.count
@@ -804,12 +803,18 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     ) -> ClipboardItem? {
         let now = Date().timeIntervalSince1970
         do {
-            if let existing = try db.queryOne("SELECT id, image_path FROM clipboard_items WHERE hash = ?;", params: [hash]),
+            if let existing = try db.queryOne("SELECT id, image_path, is_pinned, snippet_title FROM clipboard_items WHERE hash = ?;", params: [hash]),
                let existingID = existing.int64("id") {
+                if isPinned && existing.bool("is_pinned") == true,
+                   existing.string("snippet_title") != snippetTitle { return nil }
                 // Deduplicate: bump timestamp and clean up newly created duplicate image file if different
                 let existingPath = existing.string("image_path")
                 if let dupPath = cleanupDuplicateImagePath, dupPath != existingPath {
-                    removeImageAndThumb(at: dupPath)
+                    if let existingPath, FileManager.default.fileExists(atPath: existingPath) {
+                        removeImageAndThumb(at: dupPath)
+                    } else {
+                        try db.execute("UPDATE clipboard_items SET image_path = ? WHERE id = ?;", params: [dupPath, existingID])
+                    }
                 }
                 if isPinned || snippetTitle != nil {
                     try db.execute(
@@ -856,29 +861,19 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     private func trimOldItems(maxItems: Int) {
         let keep = max(20, maxItems)
         do {
-            let overflow = try db.query(
-                """
-                SELECT id, image_path, hash FROM clipboard_items
-                WHERE is_pinned = 0
-                ORDER BY created_ts DESC
-                LIMIT -1 OFFSET ?;
-                """,
-                params: [keep]
-            )
-            guard !overflow.isEmpty else { return }
-            try db.inTransaction {
-                for row in overflow {
-                    if let rowID = row.int64("id") {
-                        try db.execute("DELETE FROM clipboard_items WHERE id = ?;", params: [rowID])
-                    }
-                    if let imgPath = row.string("image_path") {
-                        removeImageAndThumb(at: imgPath)
-                    }
-                    if let itemHash = row.string("hash") {
-                        removeRichSidecars(forHash: itemHash)
+            let overflow = try db.inTransaction {
+                let rows = try db.query("""
+                    SELECT id, image_path, hash FROM clipboard_items WHERE is_pinned = 0
+                    ORDER BY created_ts DESC, id DESC LIMIT -1 OFFSET ?;
+                    """, params: [keep])
+                for row in rows {
+                    if let id = row.int64("id") {
+                        try db.execute("DELETE FROM clipboard_items WHERE id = ?;", params: [id])
                     }
                 }
+                return rows
             }
+            cleanupDeletedRows(overflow)
         } catch {
             fputs("[kkTool][Clipboard] Trim failed: \(error)\n", stderr)
         }
@@ -972,15 +967,19 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         return rows.compactMap(parseRow)
     }
 
-    public func togglePin(id: Int64, snippetTitle: String? = nil) {
-        guard let item = fetchItem(id: id) else { return }
+    @discardableResult
+    public func togglePin(id: Int64, snippetTitle: String? = nil) -> Bool {
+        guard let item = fetchItem(id: id) else { return false }
         let newPinned = !item.isPinned
         let newTitle = newPinned ? (snippetTitle ?? item.snippetTitle) : item.snippetTitle
-        _ = try? db.execute(
-            "UPDATE clipboard_items SET is_pinned = ?, snippet_title = ? WHERE id = ?;",
-            params: [newPinned ? 1 : 0, newTitle, id]
-        )
-        reloadCache()
+        do {
+            try db.execute(
+                "UPDATE clipboard_items SET is_pinned = ?, snippet_title = ? WHERE id = ?;",
+                params: [newPinned ? 1 : 0, newTitle, id]
+            )
+            reloadCache()
+            return fetchItem(id: id)?.isPinned == newPinned
+        } catch { return false }
     }
 
     public func updateSnippetTitle(id: Int64, title: String?) {
@@ -995,54 +994,36 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
 
     /// Updates both `snippet_title` and `text_content` (plus `hash` and `created_ts`) on an existing snippet,
     /// deduplicating safely if another history row already shares the new content hash.
-    public func updateSnippet(id: Int64, title: String?, text: String) {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    @discardableResult
+    public func updateSnippet(id: Int64, title: String?, text: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let normalizedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = (normalizedTitle?.isEmpty ?? true) ? nil : normalizedTitle
         let newHash = Self.sha256("text:\(text)")
-        let now = Date().timeIntervalSince1970
-        let existingItem = fetchItem(id: id)
-        let oldHash = existingItem?.hash
-        let oldImagePath = existingItem?.imagePath
-
         do {
-            try db.inTransaction {
+            let oldHash = try db.inTransaction { () -> String in
+                guard let item = fetchItem(id: id), item.contentType == .text else {
+                    throw KKError("原片段已不存在")
+                }
                 if let dup = try db.queryOne(
-                    "SELECT id, image_path FROM clipboard_items WHERE hash = ? AND id != ?;",
+                    "SELECT id, is_pinned FROM clipboard_items WHERE hash = ? AND id != ?;",
                     params: [newHash, id]
                 ), let dupID = dup.int64("id") {
-                    if let imgPath = dup.string("image_path") {
-                        removeImageAndThumb(at: imgPath)
-                    }
+                    guard dup.bool("is_pinned") == false else { throw KKError("已存在相同的置顶片段") }
                     try db.execute("DELETE FROM clipboard_items WHERE id = ?;", params: [dupID])
                 }
-
-                try db.execute(
-                    """
-                    UPDATE clipboard_items
-                    SET content_type = 'text',
-                        text_content = ?,
-                        image_path = NULL,
-                        file_paths = NULL,
-                        snippet_title = ?,
-                        hash = ?,
-                        created_ts = ?,
-                        is_pinned = 1
-                    WHERE id = ?;
-                    """,
-                    params: [text, finalTitle, newHash, now, id]
-                )
+                try db.execute("""
+                    UPDATE clipboard_items SET text_content = ?, snippet_title = ?, hash = ?,
+                        created_ts = ?, is_pinned = 1 WHERE id = ?;
+                    """, params: [text, finalTitle, newHash, Date().timeIntervalSince1970, id])
+                guard let saved = fetchItem(id: id), saved.hash == newHash, saved.snippetTitle == finalTitle,
+                      saved.isPinned else { throw KKError("保存片段失败") }
+                return item.hash
             }
-            if let oldImagePath {
-                removeImageAndThumb(at: oldImagePath)
-            }
-            if let oldHash, oldHash != newHash {
-                removeRichSidecars(forHash: oldHash)
-            }
+            if oldHash != newHash { removeRichSidecars(forHash: oldHash) }
             reloadCache()
-        } catch {
-            fputs("[kkTool][Clipboard] updateSnippet failed: \(error)\n", stderr)
-        }
+            return true
+        } catch { return false }
     }
 
     @discardableResult
@@ -1056,54 +1037,50 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         )
     }
 
-    public func deleteItem(id: Int64) {
-        if let existing = fetchItem(id: id) {
-            if let imgPath = existing.imagePath {
-                removeImageAndThumb(at: imgPath)
-            }
-            removeRichSidecars(forHash: existing.hash)
-        }
-        _ = try? db.execute("DELETE FROM clipboard_items WHERE id = ?;", params: [id])
-        reloadCache()
+    @discardableResult
+    public func deleteItem(id: Int64) -> Bool {
+        deleteRows(whereClause: "WHERE id = ?", parameters: [id])
     }
 
-    public func clearHistory(keepPinned: Bool = true) {
+    @discardableResult
+    public func clearHistory(keepPinned: Bool = true) -> Bool {
+        deleteRows(whereClause: keepPinned ? "WHERE is_pinned = 0" : "", parameters: [])
+    }
+
+    private func deleteRows(whereClause: String, parameters: [Any?]) -> Bool {
         do {
-            let sqlSelect = keepPinned
-                ? "SELECT image_path, hash FROM clipboard_items WHERE is_pinned = 0;"
-                : "SELECT image_path, hash FROM clipboard_items;"
-            let rows = try db.query(sqlSelect)
-            for row in rows {
-                if let p = row.string("image_path") {
-                    removeImageAndThumb(at: p)
-                }
-                if let h = row.string("hash") {
-                    removeRichSidecars(forHash: h)
-                }
+            let deleted = try db.inTransaction {
+                let rows = try db.query("SELECT image_path, hash FROM clipboard_items \(whereClause);", params: parameters)
+                try db.execute("DELETE FROM clipboard_items \(whereClause);", params: parameters)
+                return rows
             }
-            if keepPinned {
-                try db.execute("DELETE FROM clipboard_items WHERE is_pinned = 0;")
-            } else {
-                try db.execute("DELETE FROM clipboard_items;")
-            }
+            cleanupDeletedRows(deleted)
             reloadCache()
-        } catch {
-            fputs("[kkTool][Clipboard] Clear failed: \(error)\n", stderr)
+            return true
+        } catch { return false }
+    }
+
+    private func cleanupDeletedRows(_ rows: [SQLRow]) {
+        for row in rows {
+            if let path = row.string("image_path") { removeImageAndThumb(at: path) }
+            if let hash = row.string("hash") { removeRichSidecars(forHash: hash) }
         }
     }
 
     // MARK: - Maccy Multi-Type / File-Object Copy & Modifier-Clean Paste
 
-    public func copyText(_ text: String, record: Bool = true) {
+    @discardableResult
+    public func copyText(_ text: String, record: Bool = true) -> Bool {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        guard pb.setString(text, forType: .string) else { return false }
         pb.setString("", forType: Self.fromKKToolPasteboardType)
         pb.setString("kkTools", forType: Self.sourcePasteboardType)
         lastChangeCount = pb.changeCount
         if record {
             _ = recordTextItem(text, sourceApp: "kkTools")
         }
+        return true
     }
 
     public func writeItemToPasteboard(_ item: ClipboardItem, plainTextOnly: Bool = false) {
@@ -1159,7 +1136,7 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
             img.addRepresentation(rep)
 
             pb.clearContents()
-            pb.setData(pngData, forType: .png)
+            guard pb.setData(pngData, forType: .png) else { return false }
             if let tiff = img.tiffRepresentation {
                 pb.setData(tiff, forType: .tiff)
             }
@@ -1324,6 +1301,8 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
     // MARK: - Rich Sidecar, Image & Crypto Helpers
 
     private func saveRichSidecars(forHash hash: String, rtfData: Data?, htmlData: Data?) {
+        // A later copy may have identical text but different links or formatting.
+        removeRichSidecars(forHash: hash)
         guard rtfData != nil || htmlData != nil else { return }
         try? FileManager.default.createDirectory(at: richDir, withIntermediateDirectories: true)
 
@@ -1339,8 +1318,13 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
 
     private func removeRichSidecars(forHash hash: String) {
         let fm = FileManager.default
-        try? fm.removeItem(at: richDir.appendingPathComponent("\(hash).rtf"))
-        try? fm.removeItem(at: richDir.appendingPathComponent("\(hash).html"))
+        guard hash.count == 64, hash.allSatisfy({ $0.isHexDigit }) else { return }
+        for ext in ["rtf", "html"] {
+            let url = richDir.appendingPathComponent(hash).appendingPathExtension(ext)
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     private struct SavedClipboardImage: Sendable {
@@ -1411,11 +1395,19 @@ public final class ClipboardModule: ObservableObject, @preconcurrency KKModule {
         let url = URL(fileURLWithPath: path)
         let base = url.deletingPathExtension().lastPathComponent
         let thumb = url.deletingLastPathComponent().appendingPathComponent("\(base)_thumb.png")
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(at: thumb)
+        for file in [url, thumb] {
+            if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     private func removeImageAndThumb(at path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.pathExtension.lowercased() == "png",
+              url.deletingLastPathComponent().resolvingSymlinksInPath().path == imagesDir.resolvingSymlinksInPath().path,
+              let rows = try? db.query("SELECT id FROM clipboard_items WHERE image_path = ? LIMIT 1;", params: [path]),
+              rows.isEmpty else { return }
         Self.removeImageAndThumbFiles(at: path)
     }
 

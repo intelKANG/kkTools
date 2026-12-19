@@ -968,10 +968,15 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         for (fileName, builder) in defaults {
             let target = dir.appendingPathComponent(fileName)
             if !fm.fileExists(atPath: target.path) {
-                try? builder().write(to: target, options: .atomic)
+                _ = try? PreservingFile.create(at: target) { try builder().write(to: $0) }
             }
         }
         SettingsStore.shared.syncFinderMirror()
+    }
+
+    private static func isTemplateFile(_ url: URL) -> Bool {
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return info.isRegularFile == true && info.isSymbolicLink != true
     }
 
     public func refreshTemplates() {
@@ -986,7 +991,7 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         }
 
         let items: [FinderTemplateItem] = names
-            .filter { !$0.hasPrefix(".") }
+            .filter { !$0.hasPrefix(".") && Self.isTemplateFile(dir.appendingPathComponent($0)) }
             .sorted { a, b in
                 let aBuilt = builtInSet.contains(a)
                 let bBuilt = builtInSet.contains(b)
@@ -1041,7 +1046,7 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
             payload = Data(initialContent.utf8)
         }
 
-        try payload.write(to: dest, options: .atomic)
+        _ = try PreservingFile.create(at: dest) { try payload.write(to: $0) }
         refreshTemplates()
 
         if let created = templates.first(where: { $0.name == sanitized }) {
@@ -1084,16 +1089,16 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
 
     public func addCustomTemplate(from sourceURL: URL) throws {
         ensureDefaultTemplates()
+        guard Self.isTemplateFile(sourceURL), !sourceURL.lastPathComponent.hasPrefix(".") else {
+            throw KKError("请选择普通模板文件")
+        }
         let dest = templatesDirectoryURL.appendingPathComponent(sourceURL.lastPathComponent)
         if sourceURL.resolvingSymlinksInPath() == dest.resolvingSymlinksInPath() {
             refreshTemplates()
             return
         }
         let fm = FileManager.default
-        if fm.fileExists(atPath: dest.path) {
-            try fm.removeItem(at: dest)
-        }
-        try fm.copyItem(at: sourceURL, to: dest)
+        _ = try PreservingFile.create(at: dest, numbered: true) { try fm.copyItem(at: sourceURL, to: $0) }
         refreshTemplates()
     }
 
@@ -1102,6 +1107,7 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
         let target = templatesDirectoryURL.appendingPathComponent(safeName)
         try verifyTemplateURLWithinTemplatesDir(target)
         if FileManager.default.fileExists(atPath: target.path) {
+            guard Self.isTemplateFile(target) else { throw KKError("只能删除普通模板文件") }
             try FileManager.default.removeItem(at: target)
         }
         refreshTemplates()
@@ -1207,9 +1213,13 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
 
         do {
             if fm.fileExists(atPath: templateURL.path) {
-                try fm.copyItem(at: templateURL, to: destURL)
+                guard Self.isTemplateFile(templateURL) else { throw KKError("模板不是普通文件") }
+                _ = try PreservingFile.create(at: destURL) { try fm.copyItem(at: templateURL, to: $0) }
             } else {
-                // Synthesize valid content if template file was missing
+                guard Self.builtInTemplateNames.contains(resolvedTemplateFile) else {
+                    throw KKError("找不到该模板，请刷新模板列表")
+                }
+                // Synthesize valid content if a built-in template file was missing
                 let data: Data
                 switch targetExt.lowercased() {
                 case "docx": data = OOXMLTemplateGenerator.makeDocxData()
@@ -1218,7 +1228,7 @@ public final class FinderActionsModule: ObservableObject, @preconcurrency KKModu
                 case "md": data = Data("# Untitled\n".utf8)
                 default: data = Data()
                 }
-                try data.write(to: destURL, options: .atomic)
+                _ = try PreservingFile.create(at: destURL) { try data.write(to: $0) }
             }
         } catch {
             throw Self.wrappedFileError(error, directory: dirURL.path)
