@@ -42,11 +42,11 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
 
     public var icon: String {
         switch self {
-        case .usage: return "clock.badge.checkmark"
+        case .usage: return "chart.bar.xaxis"
         case .clipboard: return "doc.on.clipboard"
         case .capture: return "viewfinder"
         case .finder: return "folder.badge.plus"
-        case .standlock: return "figure.stand"
+        case .standlock: return "figure.walk"
         case .wallpaper: return "photo.on.rectangle.angled"
         case .quickShortcuts: return "command.square"
         case .menubarHider: return "menubar.rectangle"
@@ -60,11 +60,75 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+// MARK: - Tool discovery
+
+extension DashboardSection {
+    static let groups: [(title: String, items: [DashboardSection])] = [
+        ("日常", [.usage, .standlock, .clipboard, .capture]),
+        ("工作空间", [.finder, .quickShortcuts, .windowsnap, .wallpaper, .menubarHider]),
+        ("系统", [.netports, .thermal, .wol, .aiMCP, .settings])
+    ]
+
+    var tint: Color {
+        switch self {
+        case .usage, .finder, .windowsnap: return .blue
+        case .standlock, .thermal: return .orange
+        case .clipboard, .quickShortcuts: return .indigo
+        case .capture, .netports: return .teal
+        case .wallpaper, .wol: return .green
+        case .aiMCP: return .purple
+        case .menubarHider, .settings: return .secondary
+        }
+    }
+
+    private var keywords: String {
+        switch self {
+        case .usage: return "统计 屏幕时间 应用 域名 usage screen time"
+        case .clipboard: return "粘贴 复制 历史 收藏 剪切板 clipboard snippets"
+        case .capture: return "二维码 扫码 钉图 取色 截屏 文字 ocr capture qr"
+        case .finder: return "新建文件 菜单 终端 finder templates"
+        case .standlock: return "专注 提醒 休息 护眼 番茄钟 pomodoro break"
+        case .wallpaper: return "背景 桌面 图片 wallpaper"
+        case .quickShortcuts: return "直达 全局 键盘 快捷指令 hotkey leader shortcuts"
+        case .menubarHider: return "图标 收纳 隐藏 menu bar"
+        case .wol: return "开机 远程 唤醒 wake lan wol"
+        case .netports: return "网络 网速 进程 监听 network ports"
+        case .thermal: return "温度 散热 转速 thermal fan"
+        case .windowsnap: return "布局 最大化 缩放 平铺 window snap"
+        case .aiMCP: return "服务 授权 模型 ai mcp"
+        case .settings: return "权限 模块 防休眠 启动 更新 通用 偏好 settings"
+        }
+    }
+
+    static func matchingGroups(_ query: String, hasFan: Bool) -> [(title: String, items: [DashboardSection])] {
+        let terms = query.split(whereSeparator: { $0.isWhitespace })
+        return groups.compactMap { group in
+            let items = group.items.filter { page in
+                guard hasFan || page != .thermal else { return false }
+                let text = [page.title, page.rawValue, page.keywords, group.title].joined(separator: " ")
+                return terms.allSatisfy { text.localizedStandardContains(String($0)) }
+            }
+            return items.isEmpty ? nil : (group.title, items)
+        }
+    }
+}
+
+private struct DashboardTitleKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var dashboardTitle: String {
+        get { self[DashboardTitleKey.self] }
+        set { self[DashboardTitleKey.self] = newValue }
+    }
+}
+
 // MARK: - Lazy Dashboard Window Controller (Destroyed on Close -> 0% Idle GPU)
 
 @MainActor
 public final class DashboardWindowController: NSObject, NSWindowDelegate {
-    private static let defaultWindowSize = NSSize(width: 1020, height: 680)
+    private static let defaultWindowSize = NSSize(width: 1080, height: 736)
     private static let minWindowSize = NSSize(width: 940, height: 640)
 
     private var window: NSWindow?
@@ -97,14 +161,14 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
         }
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1020, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 736),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         newWindow.title = "kkTools"
         newWindow.titleVisibility = .hidden
-        newWindow.titlebarAppearsTransparent = true
+        newWindow.titlebarAppearsTransparent = false
         newWindow.toolbarStyle = .unified
         newWindow.isReleasedWhenClosed = false
         newWindow.delegate = self
@@ -129,12 +193,18 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
+        newWindow.makeFirstResponder(nil)
         // Re-assert minimum size after NavigationSplitView's first SwiftUI layout pass
         DispatchQueue.main.async { [weak newWindow] in
             guard let newWindow else { return }
             newWindow.contentMinSize = Self.minWindowSize
             newWindow.minSize = Self.minWindowSize
         }
+    }
+
+    func focusToolSearch() {
+        open()
+        state.searchRequested = true
     }
 
     public func close() {
@@ -194,6 +264,7 @@ public final class DashboardWindowController: NSObject, NSWindowDelegate {
 
 @MainActor
 private final class DashboardNavigationState: ObservableObject {
+    @Published var searchRequested = false
     @Published var selectedSection: DashboardSection = .usage
     @Published var settingsTab: SettingsView.Tab = .general
     @Published var quickShortcutsTab: QuickShortcutsView.ModeTab = .globalHotkeys
@@ -206,77 +277,137 @@ private struct DashboardRootView: View {
     @ObservedObject private var registry = ModuleRegistry.shared
     let onHideForScreenCapture: (@escaping () -> Void) -> Void
 
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @State private var visibility: NavigationSplitViewVisibility = .all
+
+    private var matches: [(title: String, items: [DashboardSection])] {
+        DashboardSection.matchingGroups(query, hasFan: ThermalFanModule.deviceSupportsFanControl)
+    }
+
+    private func select(_ section: DashboardSection) {
+        // Do not rebuild the rows during an AppKit selection callback.
+        navState.selectedSection = section
+        if searching || !query.isEmpty {
+            DispatchQueue.main.async {
+                searching = false
+                query = ""
+            }
+        }
+    }
+
     var body: some View {
-        NavigationSplitView {
-            List(selection: Binding<DashboardSection?>(
-                get: { navState.selectedSection },
-                set: { if let v = $0 { navState.selectedSection = v } }
-            )) {
-                Section("总览与统计") {
-                    sidebarRow(.usage)
-                }
-
-                Section("效率工具") {
-                    sidebarRow(.clipboard)
-                    sidebarRow(.capture)
-                    sidebarRow(.finder)
-                    sidebarRow(.standlock)
-                    sidebarRow(.wallpaper)
-                    sidebarRow(.quickShortcuts)
-                    sidebarRow(.menubarHider)
-                }
-
-                Section("系统与网络") {
-                    sidebarRow(.wol)
-                    sidebarRow(.netports)
-                    if ThermalFanModule.deviceSupportsFanControl {
-                        sidebarRow(.thermal)
+        NavigationSplitView(columnVisibility: $visibility) {
+            VStack(spacing: 0) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索工具", text: $query)
+                        .textFieldStyle(.plain)
+                        .focused($searching)
+                        .accessibilityLabel("搜索工具")
+                        .onSubmit {
+                            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            if let first = matches.first?.items.first { select(first) }
+                        }
+                        .onExitCommand {
+                            query = ""
+                            searching = false
+                        }
+                    if query.isEmpty {
+                        Button("⌘K") { searching = true }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("聚焦搜索工具")
+                    } else {
+                        Button {
+                            query = ""
+                            searching = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("清除工具搜索")
                     }
-                    sidebarRow(.windowsnap)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(.primary.opacity(0.06), in: Capsule())
+                .overlay(Capsule().strokeBorder(searching ? Color.accentColor : .clear, lineWidth: 2))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .onAppear {
+                    if navState.searchRequested {
+                        searching = true
+                        navState.searchRequested = false
+                    }
                 }
 
-                Section("系统配置") {
-                    sidebarRow(.aiMCP)
-                    sidebarRow(.settings)
+                List(selection: Binding<DashboardSection?>(
+                    get: { query.isEmpty ? navState.selectedSection : nil },
+                    set: { if let page = $0 { select(page) } }
+                )) {
+                    ForEach(matches, id: \.title) { group in
+                        Section(group.title) {
+                            ForEach(group.items) { section in sidebarRow(section) }
+                        }
+                    }
+                }
+                .id(query.isEmpty)
+                .listStyle(.sidebar)
+                .environment(\.defaultMinListRowHeight, 29)
+                .overlay {
+                    if matches.isEmpty {
+                        ContentUnavailableView("没有匹配的工具", systemImage: "magnifyingglass")
+                    }
                 }
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 185, ideal: 204, max: 230)
+            .navigationSplitViewColumnWidth(min: 195, ideal: 218, max: 260)
         } detail: {
             detailContent(for: navState.selectedSection)
+                .environment(\.dashboardTitle, navState.selectedSection.title)
                 .background(KKTheme.windowBackground)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 940, minHeight: 640)
+        .onChange(of: navState.searchRequested, initial: true) { _, requested in
+            if requested {
+                visibility = .all
+                DispatchQueue.main.async {
+                    searching = true
+                    navState.searchRequested = false
+                }
+            }
+        }
+        .onChange(of: navState.selectedSection) { _, _ in
+            if !query.isEmpty {
+                DispatchQueue.main.async { query = "" }
+            }
+        }
     }
 
     private func sidebarRow(_ section: DashboardSection) -> some View {
-        let isModuleOff: Bool = {
-            guard section != .settings && section != .aiMCP && section != .menubarHider else {
-                return false
+        let off = section != .settings && section != .aiMCP && section != .menubarHider
+            && !registry.isModuleEnabled(section.rawValue)
+        return Label {
+            HStack {
+                Text(section.title).lineLimit(1)
+                if off {
+                    Spacer(minLength: 2)
+                    Image(systemName: "pause.circle")
+                        .font(.caption)
+                        .help("模块已停用")
+                        .accessibilityLabel("已停用")
+                }
             }
-            return !registry.isModuleEnabled(section.rawValue)
-        }()
-
-        return HStack(spacing: KKSpace.xs) {
-            Label {
-                Text(section.title)
-                    .font(KKFont.body)
-                    .foregroundStyle(isModuleOff ? KKTheme.textSecondary : KKTheme.textPrimary)
-                    .lineLimit(1)
-            } icon: {
-                Image(systemName: section.icon)
-                    .font(.system(size: 13, weight: .regular))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isModuleOff ? KKTheme.textTertiary : KKTheme.textSecondary)
-            }
-            if isModuleOff {
-                Spacer(minLength: 2)
-                Text("停用")
-                    .font(KKFont.metaMedium)
-                    .foregroundStyle(KKTheme.textTertiary)
-            }
+        } icon: {
+            Image(systemName: section.icon)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(off ? Color.secondary : section.tint)
         }
+        .opacity(off ? 0.72 : 1)
         .tag(section)
     }
 
@@ -486,46 +617,9 @@ private struct WindowSnapDashboardView: View {
                         .lineLimit(1)
                 }
             } content: {
-                ForEach(Array(WindowSnapAction.allCases.enumerated()), id: \.element.id) { idx, action in
-                    let isCleared = hotkeyManager.isExplicitlyCleared(actionId: action.hotkeyActionId)
-                    let keyText: String? = isCleared
-                        ? nil
-                        : (hotkeyManager.binding(forActionId: action.hotkeyActionId)
-                            .map { HotkeyManager.format(binding: $0) }
-                            ?? HotkeyManager.format(
-                                keyCode: action.defaultKeyCode,
-                                modifiers: action.defaultModifiers
-                            ))
-
-                    HStack(spacing: KKSpace.md) {
-                        Image(systemName: symbolName(for: action))
-                            .font(.system(size: 14, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(KKTheme.textSecondary)
-                            .frame(width: 20)
-
-                        Text(action.title)
-                            .font(KKFont.body)
-                            .foregroundStyle(KKTheme.textPrimary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: KKSpace.sm)
-
-                        if let keyText {
-                            KKKeycap(keyText)
-                        } else {
-                            KKStateBadge("未设置", tone: .neutral)
-                        }
-
-                        Button("应用布局") {
-                            module.snapTargetWindow(action)
-                        }
-                        .buttonStyle(KKSecondaryButtonStyle())
-                    }
-                    .padding(.vertical, 7)
-
-                    if idx < WindowSnapAction.allCases.count - 1 {
-                        KKHairlineDivider(leadingInset: 32)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    ForEach(WindowSnapAction.allCases) { action in
+                        layoutButton(action)
                     }
                 }
             }
@@ -535,17 +629,61 @@ private struct WindowSnapDashboardView: View {
         }
     }
 
-    private func symbolName(for action: WindowSnapAction) -> String {
-        switch action {
-        case .leftHalf: return "rectangle.lefthalf.inset.filled"
-        case .rightHalf: return "rectangle.righthalf.inset.filled"
-        case .topHalf: return "rectangle.tophalf.inset.filled"
-        case .bottomHalf: return "rectangle.bottomhalf.inset.filled"
-        case .center75: return "rectangle.center.inset.filled"
-        case .almostMaximize: return "rectangle.inset.filled"
-        case .maximize: return "arrow.up.left.and.arrow.down.right.rectangle"
-        case .restore: return "arrow.uturn.backward.square"
-        case .nextScreen: return "display.2"
+    private func layoutButton(_ action: WindowSnapAction) -> some View {
+        let keyText = hotkeyManager.isExplicitlyCleared(actionId: action.hotkeyActionId) ? nil :
+            hotkeyManager.binding(forActionId: action.hotkeyActionId).map { HotkeyManager.format(binding: $0) }
+                ?? HotkeyManager.format(keyCode: action.defaultKeyCode, modifiers: action.defaultModifiers)
+
+        return Button {
+            module.snapTargetWindow(action)
+        } label: {
+            VStack(spacing: 8) {
+                layoutPreview(action)
+                    .frame(width: 60, height: 38)
+                    .accessibilityHidden(true)
+                Text(action.title)
+                    .font(KKFont.bodyMedium)
+                    .lineLimit(1)
+                Group {
+                    if let keyText {
+                        KKKeycap(keyText)
+                    } else {
+                        Text("未设置").font(KKFont.meta).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 20)
+            }
+        }
+        .buttonStyle(ToolActionStyle(tint: KKTheme.accent))
+        .help("应用布局 · " + action.title)
+        .accessibilityLabel(action.title)
+        .accessibilityValue(keyText ?? "未设置快捷键")
+    }
+
+    @ViewBuilder
+    private func layoutPreview(_ action: WindowSnapAction) -> some View {
+        if action == .restore || action == .nextScreen {
+            Image(systemName: action == .restore ? "arrow.uturn.backward.square" : "display.2")
+                .font(.system(size: 27, weight: .medium))
+                .foregroundStyle(KKTheme.accent)
+        } else {
+            let region: (CGFloat, CGFloat, Alignment) = switch action {
+            case .leftHalf: (0.5, 1, .leading)
+            case .rightHalf: (0.5, 1, .trailing)
+            case .topHalf: (1, 0.5, .top)
+            case .bottomHalf: (1, 0.5, .bottom)
+            case .center75: (0.75, 0.75, .center)
+            case .almostMaximize: (0.90, 0.90, .center)
+            default: (1, 1, .center)
+            }
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(.secondary.opacity(0.55), lineWidth: 1.5)
+                .overlay(alignment: region.2) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(KKTheme.accent.gradient)
+                        .frame(width: 52 * region.0, height: 30 * region.1)
+                        .padding(4)
+                }
         }
     }
 }

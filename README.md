@@ -10,28 +10,22 @@
 
 ## 界面预览
 
+在主面板按 **⌘K** 搜索工具。输入「取色」「OCR」或「番茄钟」，按回车即可打开相应页面。按 Esc 清空搜索。
+
+![用机时长的活跃和媒体分布](docs/screenshots/usage.png)
+
 <table>
   <tr>
     <td align="center" valign="middle">
-      <img src="docs/screenshots/menubar-popover.png" height="320" alt="菜单栏弹窗" />
-      <br /><sub>菜单栏控制中心</sub>
+      <img src="docs/screenshots/menubar-popover.png" height="264" alt="菜单栏快捷操作" />
     </td>
     <td align="center" valign="middle">
-      <img src="docs/screenshots/standlock.png" height="320" alt="久坐提醒与番茄钟" />
-      <br /><sub>久坐提醒与番茄钟</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="middle">
-      <img src="docs/screenshots/thermal.png" width="440" alt="温控与风扇" />
-      <br /><sub>Apple Silicon 温控与风扇曲线</sub>
-    </td>
-    <td align="center" valign="middle">
-      <img src="docs/screenshots/ai-mcp.png" width="440" alt="AI 与 MCP" />
-      <br /><sub>本地 MCP 服务与权限控制</sub>
+      <img src="docs/screenshots/standlock.png" width="540" alt="久坐提醒与休息计时" />
     </td>
   </tr>
 </table>
+
+以上为主分支的界面预览，使用示例数据。菜单栏会根据已启用的模块和设备能力显示相应操作。
 
 ---
 

@@ -594,8 +594,8 @@ public struct ClipboardView: View {
                 KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
 
                 HStack(spacing: KKSpace.sm) {
-                    KKSearchField(text: $query, placeholder: "搜索剪贴板历史或片段…")
-                        .frame(minWidth: 180, maxWidth: 280)
+                    KKSearchField(text: $query, placeholder: "搜索历史或片段")
+                        .frame(minWidth: 150, maxWidth: 320)
 
                     KKSegmentedControl(
                         items: ClipboardFilter.allCases,
@@ -644,7 +644,8 @@ public struct ClipboardView: View {
                                 }
                                 .padding(KKSpace.sm)
                             }
-                            .frame(width: 260)
+                            .frame(minWidth: 236, idealWidth: 274, maxWidth: 310)
+                            .background(Color.primary.opacity(0.022))
 
                             Rectangle()
                                 .fill(KKTheme.hairlineSeparator)
@@ -788,10 +789,13 @@ public struct ClipboardView: View {
                 )
                 .frame(width: 16)
             } else {
-                Image(systemName: item.contentType == .image ? "photo" : (item.contentType == .file ? "doc" : (item.isPinned ? "bookmark" : "doc.text")))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isSelected ? KKTheme.accent : KKTheme.textSecondary)
-                    .frame(width: 16)
+                let tint: Color = item.contentType == .image ? .teal : (item.isPinned ? .orange : .indigo)
+                Image(systemName: item.contentType == .image ? "photo" : (item.contentType == .file ? "doc" : (item.isPinned ? "bookmark.fill" : "doc.text")))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 28)
+                    .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -824,6 +828,12 @@ public struct ClipboardView: View {
             RoundedRectangle(cornerRadius: KKSpace.radiusInner, style: .continuous)
                 .fill(isSelected ? KKTheme.accentSubtle : Color.clear)
         )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule().fill(KKTheme.accent).frame(width: 3, height: 24)
+            }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contentShape(Rectangle())
     }
 

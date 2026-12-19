@@ -4,21 +4,22 @@ import SwiftUI
 // MARK: - Design System Tokens
 
 public enum KKTheme {
-    /// Restrained Slate/Blue primary accent (#2563EB light / #3B82F6 dark)
-    public static let accentNSColor = NSColor(name: nil) { appearance in
-        if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
-            return NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 1.0) // #3B82F6
-        } else {
-            return NSColor(srgbRed: 0.145, green: 0.388, blue: 0.922, alpha: 1.0) // #2563EB
-        }
-    }
-
+    public static let accentNSColor = NSColor.controlAccentColor
+    public static let media = Color(nsColor: .systemTeal)
     public static let accent = Color(nsColor: accentNSColor)
     public static let accentSubtle = Color(nsColor: accentNSColor).opacity(0.10)
 
     // Neutral macOS system surfaces (main window content layer — NEVER Liquid Glass)
-    public static let windowBackground = Color(nsColor: .windowBackgroundColor)
-    public static let surfaceBackground = Color(nsColor: .controlBackgroundColor)
+    public static let windowBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            return NSColor(srgbRed: 0.085, green: 0.089, blue: 0.097, alpha: 1)
+        }
+        return NSColor(srgbRed: 0.956, green: 0.960, blue: 0.970, alpha: 1)
+    })
+    public static let surfaceBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.138, green: 0.142, blue: 0.154, alpha: 1) : .white
+    })
     public static let elevatedBackground = Color(nsColor: .textBackgroundColor)
     public static let border = Color(nsColor: .separatorColor)
     public static let hairlineSeparator = Color(nsColor: .separatorColor).opacity(0.55)
@@ -32,7 +33,7 @@ public enum KKTheme {
     // Typography colors
     public static let textPrimary = Color(nsColor: .labelColor)
     public static let textSecondary = Color(nsColor: .secondaryLabelColor)
-    public static let textTertiary = Color(nsColor: .tertiaryLabelColor)
+    public static let textTertiary = Color(nsColor: .secondaryLabelColor).opacity(0.90)
 
     // Semantic state colors (used strictly for real live states)
     public static let statusOnline = Color(nsColor: .systemGreen)
@@ -82,7 +83,7 @@ public enum KKSpace {
     public static let xl: CGFloat = 20
     public static let xxl: CGFloat = 24
 
-    public static let workspacePadding: CGFloat = 16
+    public static let workspacePadding: CGFloat = 20
 
     /// Concentric continuous corner tokens:
     /// - Floating panels / popovers / Spotlight: 16–20pt (`radiusFloatingPanel`)
@@ -407,10 +408,10 @@ public extension View {
 
 /// Unified detail page shell for `DashboardWindow` views.
 ///
-/// Omits the redundant top-left page title (already highlighted in the left sidebar) and instead allows
-/// pages with sub-tabs to host their switcher cleanly in the leading toolbar slot, with primary actions
-/// on the trailing side. Content is clipped cleanly below the toolbar so scrolling never overlaps controls.
+/// Keep the current destination visible when the sidebar is collapsed.
+/// Place mode switches next to the title and page actions on the trailing edge.
 public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>: View {
+    @Environment(\.dashboardTitle) private var pageTitle
     private let scrollable: Bool
     private let leading: Leading
     private let trailing: Trailing
@@ -430,18 +431,14 @@ public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>:
 
     public var body: some View {
         let baseContent = VStack(spacing: 0) {
-            // Prevents macOS ScrollView from bleeding behind the transparent unified toolbar.
-            KKHairlineDivider()
-                .opacity(0.65)
-
             if scrollable {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: KKSpace.lg) {
+                    VStack(alignment: .leading, spacing: KKSpace.xl) {
                         content
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, KKSpace.workspacePadding)
-                    .padding(.top, KKSpace.md)
+                    .padding(.top, KKSpace.lg)
                     .padding(.bottom, KKSpace.lg)
                 }
                 .clipped()
@@ -455,9 +452,15 @@ public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>:
         if #available(macOS 26.0, *) {
             baseContent
                 .toolbar {
-                    if Leading.self != EmptyView.self {
+                    if !pageTitle.isEmpty || Leading.self != EmptyView.self {
                         ToolbarItem(placement: .navigation) {
-                            HStack(spacing: KKSpace.sm) {
+                            HStack(spacing: 16) {
+                                if !pageTitle.isEmpty {
+                                    Text(pageTitle)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .lineLimit(1)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
                                 leading
                             }
                             .controlSize(.regular)
@@ -473,6 +476,7 @@ public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>:
                             HStack(spacing: KKSpace.sm) {
                                 trailing
                             }
+                            .frame(minWidth: 1, minHeight: 1)
                             .controlSize(.regular)
                             .fixedSize(horizontal: true, vertical: false)
                         }
@@ -482,9 +486,15 @@ public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>:
         } else {
             baseContent
                 .toolbar {
-                    if Leading.self != EmptyView.self {
+                    if !pageTitle.isEmpty || Leading.self != EmptyView.self {
                         ToolbarItem(placement: .navigation) {
-                            HStack(spacing: KKSpace.sm) {
+                            HStack(spacing: 16) {
+                                if !pageTitle.isEmpty {
+                                    Text(pageTitle)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .lineLimit(1)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
                                 leading
                             }
                             .controlSize(.regular)
@@ -501,6 +511,7 @@ public struct KKFloatingPageShell<Leading: View, Trailing: View, Content: View>:
                             HStack(spacing: KKSpace.sm) {
                                 trailing
                             }
+                            .frame(minWidth: 1, minHeight: 1)
                             .controlSize(.regular)
                             .fixedSize(horizontal: true, vertical: false)
                         }
@@ -620,9 +631,10 @@ public struct KKGroupedSection<HeaderTrailing: View, Content: View>: View {
             if let title, !title.isEmpty {
                 HStack(alignment: .center, spacing: KKSpace.sm) {
                     Text(title)
-                        .font(KKFont.section)
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(KKTheme.textPrimary)
                         .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: KKSpace.sm)
                     headerTrailing
                 }
@@ -850,12 +862,13 @@ public struct KKSearchField: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: KKSpace.radiusSmall, style: .continuous)
+        let shape = Capsule()
         HStack(spacing: KKSpace.xs + 2) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(KKTheme.textSecondary)
             TextField(placeholder, text: $text)
+                .accessibilityLabel(placeholder)
                 .textFieldStyle(.plain)
                 .font(KKFont.body)
             if !text.isEmpty {
@@ -886,6 +899,7 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlSize) private var controlSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: Item.ID?
 
     private let items: [Item]
@@ -933,8 +947,8 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
     }
 
     public var body: some View {
-        let trackShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        let pillShape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+        let trackShape = Capsule()
+        let pillShape = Capsule()
 
         HStack(spacing: 2) {
             ForEach(items) { item in
@@ -944,7 +958,7 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
 
                 Button {
                     guard item != selection else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                         onSelect(item)
                     }
                 } label: {
@@ -1005,7 +1019,7 @@ public struct KKSegmentedControl<Item: Identifiable & Hashable>: View {
         )
         .overlay(trackShape.strokeBorder(KKTheme.hairlineSeparator.opacity(0.85), lineWidth: 0.75))
         .fixedSize(horizontal: !equalWidth, vertical: false)
-        .animation(.easeOut(duration: 0.16), value: selection)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selection)
     }
 
     private func segmentForeground(isSelected: Bool, isHovered: Bool) -> Color {
@@ -1245,9 +1259,7 @@ private struct KKStandardButtonChrome<Label: View>: View {
         controlSize == .large || controlSize == .extraLarge
     }
 
-    private var cornerRadius: CGFloat {
-        isCompact ? 7 : 8
-    }
+    private var cornerRadius: CGFloat { minHeight / 2 }
 
     private var horizontalPadding: CGFloat {
         if isCompact { return 10 }
@@ -1452,7 +1464,6 @@ public struct KKIconGlassButtonStyle: ButtonStyle {
 
 private struct KKEqualWidthButtonChrome<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     let isHighlighted: Bool
@@ -1466,11 +1477,7 @@ private struct KKEqualWidthButtonChrome<Label: View>: View {
 
     private var fillColor: Color {
         if isHighlighted {
-            if colorScheme == .dark {
-                let alpha: Double = isEnabled ? (isPressed ? 0.22 : (isHovered ? 0.19 : 0.16)) : 0.08
-                return Color.white.opacity(alpha)
-            }
-            return Color.white.opacity(isEnabled ? (isPressed ? 0.88 : 1.0) : 0.72)
+            return KKTheme.accent.opacity(isEnabled ? (isPressed ? 0.20 : (isHovered ? 0.15 : 0.09)) : 0.05)
         }
         return Color.primary.opacity(
             isEnabled ? (isPressed ? 0.15 : (isHovered ? 0.11 : 0.07)) : 0.035
@@ -1479,9 +1486,7 @@ private struct KKEqualWidthButtonChrome<Label: View>: View {
 
     private var borderColor: Color {
         if isHighlighted {
-            return colorScheme == .dark
-                ? Color.white.opacity(isEnabled ? 0.22 : 0.08)
-                : Color.black.opacity(isEnabled ? 0.14 : 0.06)
+            return KKTheme.accent.opacity(isEnabled ? 0.55 : 0.15)
         }
         return isHovered && isEnabled ? Color.primary.opacity(0.18) : KKTheme.hairlineSeparator
     }
@@ -1502,14 +1507,6 @@ private struct KKEqualWidthButtonChrome<Label: View>: View {
             .padding(.vertical, verticalPadding)
             .background(
                 shape.fill(fillColor)
-                    .shadow(
-                        color: isHighlighted
-                            ? Color.black.opacity(colorScheme == .dark ? 0.24 : 0.09)
-                            : .clear,
-                        radius: 2,
-                        x: 0,
-                        y: 0.75
-                    )
             )
             .overlay(
                 shape.strokeBorder(borderColor, lineWidth: 0.75)
@@ -1793,5 +1790,43 @@ public enum KKFormat {
         relativeDateFormatterLock.lock()
         defer { relativeDateFormatterLock.unlock() }
         return relativeDateFormatter.string(from: Date(timeIntervalSince1970: timestamp))
+    }
+}
+
+/// A single hit target for a tool, its name and its assigned shortcut.
+struct ToolActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let emphasized = hovering || configuration.isPressed
+        return configuration.label
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(shape.fill(emphasized ? tint.opacity(configuration.isPressed ? 0.17 : 0.10) : Color.primary.opacity(0.035)))
+            .overlay(shape.strokeBorder(emphasized ? tint.opacity(0.38) : Color.primary.opacity(contrast == .increased ? 0.4 : 0.055)))
+            .opacity(enabled ? 1 : 0.5)
+            .contentShape(shape)
+            .onHover { hovering = $0 }
+    }
+}
+
+enum ToolSymbolPalette {
+    static func tint(_ symbol: String) -> Color {
+        switch symbol {
+        case "viewfinder", "crop": return .blue
+        case "text.viewfinder": return .indigo
+        case "qrcode.viewfinder": return .teal
+        case "eyedropper": return .pink
+        case "pin": return .orange
+        case "doc.on.clipboard": return DashboardSection.clipboard.tint
+        case "power": return DashboardSection.wol.tint
+        case "photo.on.rectangle.angled": return .cyan
+        case "command.square": return .purple
+        default: return .accentColor
+        }
     }
 }

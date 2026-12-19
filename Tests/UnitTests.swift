@@ -50,6 +50,24 @@ struct KKToolUnitTests {
 
         print("=== Running kkTool Automated Unit Tests ===")
 
+        let navigation = DashboardSection.matchingGroups("", hasFan: true).flatMap(\.items)
+        expectEqual(navigation.count, DashboardSection.allCases.count, "One row per dashboard destination")
+        expectEqual(Set(navigation), Set(DashboardSection.allCases), "Every destination is reachable")
+        expectEqual(DashboardSection.matchingGroups("  ", hasFan: false).flatMap(\.items),
+                    navigation.filter { $0 != .thermal }, "Fanless navigation matches hardware")
+        for section in DashboardSection.allCases {
+            let pages = DashboardSection.matchingGroups(section.title, hasFan: true).flatMap(\.items)
+            expect(pages.contains(section), "Find by display title: \(section.title)")
+        }
+        for (q, target) in [("取色", DashboardSection.capture), (" oCr   截图 ", .capture),
+                            ("番茄钟", .standlock), ("防休眠", .settings), ("Mcp", .aiMCP),
+                            ("复制", .clipboard), ("finder", .finder), ("leader", .quickShortcuts)] {
+            expectEqual(DashboardSection.matchingGroups(q, hasFan: true).flatMap(\.items).first,
+                        target, "Search resolves \(q)")
+        }
+        expect(DashboardSection.matchingGroups("风扇", hasFan: false).isEmpty, "No hidden fan destination")
+        expect(DashboardSection.matchingGroups("no-results-919", hasFan: true).isEmpty, "No unrelated results")
+
         testUsageDayBoundary()
         testUsageAFKBacktrackAndMedia(tempRoot: tempRoot)
         testUsageDomainAndCategorization()

@@ -51,8 +51,13 @@ public struct UsageView: View {
             .buttonStyle(KKSecondaryButtonStyle())
         } content: {
             KKModuleDisabledBanner(moduleId: module.id, moduleName: module.name)
-            summaryCards
-            chartCard
+            KKPlatter(padding: 18) {
+                VStack(alignment: .leading, spacing: 18) {
+                    summaryCards
+                    KKHairlineDivider()
+                    chartCard
+                }
+            }
             if selectedRange == .sevenDays, let dayKey = inspectedDayKey {
                 inspectedDayHourlyCard(dayKey: dayKey)
             }
@@ -122,53 +127,62 @@ public struct UsageView: View {
             return "近 7 天"
         }()
 
-        return HStack(alignment: .top, spacing: KKSpace.md) {
-            KKPlatter {
-                VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("\(scopeTitle)活跃时长")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
-                        .lineLimit(1)
-                    Text(KKFormat.durationZH(activeSec))
-                        .font(KKFont.titleNumeric)
-                        .foregroundStyle(KKTheme.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
+        let total = activeSec + mediaSec
+        let fraction = total > 0 ? Double(activeSec) / Double(total) : 0
 
-            KKPlatter {
-                VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("\(scopeTitle)媒体观看")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
-                        .lineLimit(1)
-                    Text(KKFormat.durationZH(mediaSec))
-                        .font(KKFont.titleNumeric)
-                        .foregroundStyle(KKTheme.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+        return HStack(spacing: 16) {
+            ZStack {
+                Circle().stroke(KKTheme.border.opacity(0.4), lineWidth: 7)
+                if total > 0 {
+                    Circle().trim(from: 0, to: fraction)
+                        .stroke(KKTheme.accent.gradient, lineWidth: 7)
+                    Circle().trim(from: fraction, to: 1)
+                        .stroke(KKTheme.media.gradient, lineWidth: 7)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(90))
             }
+            .rotationEffect(.degrees(-90))
+            .frame(width: 52, height: 52)
+            .accessibilityHidden(true)
 
-            KKPlatter {
-                VStack(alignment: .leading, spacing: KKSpace.xs) {
-                    Text("活跃时段")
-                        .font(KKFont.meta)
-                        .foregroundStyle(KKTheme.textSecondary)
-                        .lineLimit(1)
-                    Text(activeWindowText)
-                        .font(KKFont.titleNumeric)
-                        .foregroundStyle(KKTheme.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(scopeTitle)用机")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(KKFormat.durationZH(total))
+                    .font(.system(size: 25, weight: .semibold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+
+            usageMetric("活跃使用", value: KKFormat.durationZH(activeSec), color: KKTheme.accent)
+            usageMetric("媒体观看", value: KKFormat.durationZH(mediaSec), color: KKTheme.media)
+            usageMetric("活跃时段", value: activeWindowText, color: nil)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
+    }
+
+    private func usageMetric(_ label: String, value: String, color: Color?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                if let color {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                }
+                Text(label).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(size: 16, weight: .medium, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -187,12 +201,10 @@ public struct UsageView: View {
     // MARK: - Chart Card
 
     private var chartCard: some View {
-        KKGroupedSection(selectedRange == .today ? "24 小时分布" : "近 7 天趋势") {
-            HStack(spacing: KKSpace.md) {
-                legendItem(label: "活跃使用", color: KKTheme.accent)
-                legendItem(label: "媒体观看", color: KKTheme.accent.opacity(0.32))
-            }
-        } content: {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(selectedRange == .today ? "24 小时分布" : "近 7 天趋势")
+                .font(KKFont.section)
+                .accessibilityAddTraits(.isHeader)
             if selectedRange == .today {
                 hourlyBarChart
             } else {
@@ -213,24 +225,13 @@ public struct UsageView: View {
         }
     }
 
-    private func legendItem(label: String, color: Color) -> some View {
-        HStack(spacing: KKSpace.xs) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(color)
-                .frame(width: 10, height: 10)
-            Text(label)
-                .font(KKFont.meta)
-                .foregroundStyle(KKTheme.textSecondary)
-        }
-    }
-
     /// 24-hour bar chart with explicit Y-axis scale (`60m` / `30m` / `0m`) and reference gridlines
     private var hourlyBarChart: some View {
         let bucketPeak = hourlyBuckets.map { $0.activeSeconds + $0.mediaSeconds }.max() ?? 0
         let yAxisMaxSec = max(3600.0, ceil(bucketPeak / 900.0) * 900.0)
         let topMinutes = Int((yAxisMaxSec / 60.0).rounded())
         let midMinutes = topMinutes / 2
-        let chartHeight: CGFloat = 112
+        let chartHeight: CGFloat = 130
 
         return HStack(alignment: .top, spacing: KKSpace.xs) {
             // Y-axis labels
@@ -242,7 +243,7 @@ public struct UsageView: View {
                 Text("0 m")
             }
             .font(.system(size: 10, weight: .regular).monospacedDigit())
-            .foregroundStyle(KKTheme.textTertiary)
+            .foregroundStyle(KKTheme.textSecondary)
             .frame(width: 34, height: chartHeight)
 
             VStack(spacing: KKSpace.xs) {
@@ -257,16 +258,15 @@ public struct UsageView: View {
                     }
                     .frame(height: chartHeight)
 
-                    HStack(alignment: .bottom, spacing: 4) {
+                    HStack(alignment: .bottom, spacing: 6) {
                         ForEach(hourlyBuckets) { bucket in
                             let total = bucket.activeSeconds + bucket.mediaSeconds
                             let activeHeight = min(chartHeight, CGFloat(bucket.activeSeconds / yAxisMaxSec) * chartHeight)
                             let mediaHeight = min(chartHeight - activeHeight, CGFloat(bucket.mediaSeconds / yAxisMaxSec) * chartHeight)
                             VStack(spacing: 0) {
-                                Spacer(minLength: 0)
                                 if mediaHeight > 0.5 {
                                     Rectangle()
-                                        .fill(KKTheme.accent.opacity(0.32))
+                                        .fill(KKTheme.media)
                                         .frame(height: max(2, mediaHeight))
                                 }
                                 if activeHeight > 0.5 {
@@ -280,8 +280,8 @@ public struct UsageView: View {
                                         .frame(height: 2)
                                 }
                             }
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                             .frame(maxWidth: .infinity, minHeight: chartHeight, maxHeight: chartHeight, alignment: .bottom)
-                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .help(
                                 String(
                                     format: "%02d:00  活跃 %@ · 媒体 %@",
@@ -294,11 +294,11 @@ public struct UsageView: View {
                     }
                 }
 
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     ForEach(Array(hourlyBuckets.enumerated()), id: \.element.id) { idx, bucket in
                         Text(idx % 3 == 0 ? String(format: "%02d", bucket.hour) : "")
                             .font(KKFont.metaNumeric)
-                            .foregroundStyle(KKTheme.textTertiary)
+                            .foregroundStyle(KKTheme.textSecondary)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -332,7 +332,7 @@ public struct UsageView: View {
                             Spacer(minLength: 0)
                             if mediaHeight > 0.5 {
                                 Rectangle()
-                                    .fill(KKTheme.accent.opacity(0.35))
+                                    .fill(KKTheme.media)
                                     .frame(height: max(2, mediaHeight))
                             }
                             if activeHeight > 0.5 {
@@ -414,7 +414,7 @@ public struct UsageView: View {
         return KKGroupedSection(headerTitle) {
             Text(verbatim: "\(apps.count) 项")
                 .font(KKFont.metaNumeric)
-                .foregroundStyle(KKTheme.textTertiary)
+                .foregroundStyle(KKTheme.textSecondary)
         } content: {
             if apps.isEmpty {
                 KKEmptyState(
@@ -427,14 +427,15 @@ public struct UsageView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(topSlice.enumerated()), id: \.element.id) { idx, app in
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                            HStack(spacing: 7) {
+                                UsageApplicationIcon(bundleID: app.bundleId)
                                 Text(app.appName)
                                     .font(KKFont.body)
                                     .foregroundStyle(KKTheme.textPrimary)
                                     .lineLimit(1)
                                 Text(categoryLabel(app.category))
                                     .font(KKFont.meta)
-                                    .foregroundStyle(KKTheme.textTertiary)
+                                    .foregroundStyle(KKTheme.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(KKFormat.durationZH(Int(app.totalSeconds)))
@@ -466,7 +467,7 @@ public struct UsageView: View {
         return KKGroupedSection(headerTitle) {
             Text(verbatim: "\(domains.count) 项")
                 .font(KKFont.metaNumeric)
-                .foregroundStyle(KKTheme.textTertiary)
+                .foregroundStyle(KKTheme.textSecondary)
         } content: {
             if domains.isEmpty {
                 KKEmptyState(
@@ -479,7 +480,12 @@ public struct UsageView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(topSlice.enumerated()), id: \.element.id) { idx, item in
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                            HStack(spacing: 7) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                                    .accessibilityHidden(true)
                                 Text(item.domain)
                                     .font(KKFont.body)
                                     .foregroundStyle(KKTheme.textPrimary)
@@ -519,7 +525,7 @@ public struct UsageView: View {
             KKGroupedSection(dayTitle) {
                 Text(verbatim: "共 \(timelineRecords.count) 段")
                     .font(KKFont.metaNumeric)
-                    .foregroundStyle(KKTheme.textTertiary)
+                    .foregroundStyle(KKTheme.textSecondary)
             } content: {
                 VStack(spacing: 0) {
                     ForEach(Array(recentSlice.enumerated()), id: \.element.id) { idx, rec in
@@ -584,14 +590,15 @@ public struct UsageView: View {
                     }
                     if mediaW > 0 {
                         Rectangle()
-                            .fill(KKTheme.accent.opacity(0.32))
+                            .fill(KKTheme.media)
                             .frame(width: mediaW)
                     }
                 }
                 .clipShape(Capsule())
             }
         }
-        .frame(height: 5)
+        .frame(height: 4)
+        .padding(.leading, 27)
     }
 
     private func categoryLabel(_ raw: String) -> String {
@@ -653,5 +660,29 @@ public struct UsageView: View {
         dailyTotals = daily
         hourlyBuckets = orderedHourly
         timelineRecords = timeline
+    }
+}
+
+/// Resolve the local icon only when the row changes, never on a timer tick.
+private struct UsageApplicationIcon: View {
+    let bundleID: String
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: "app").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+        .task(id: bundleID) {
+            image = nil
+            if !bundleID.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                image = NSWorkspace.shared.icon(forFile: url.path)
+            }
+        }
     }
 }

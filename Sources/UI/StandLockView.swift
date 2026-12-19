@@ -58,6 +58,7 @@ public struct StandLockView: View {
         return KKPlatter(padding: KKSpace.md) {
             VStack(alignment: .leading, spacing: KKSpace.md) {
                 HStack(alignment: .center, spacing: KKSpace.lg) {
+                    CycleDial(progress: progress, symbol: module.isPaused ? "pause.fill" : "figure.walk", color: progressBarColor)
                     VStack(alignment: .leading, spacing: KKSpace.xs) {
                         HStack(spacing: 6) {
                             Circle()
@@ -77,7 +78,7 @@ public struct StandLockView: View {
 
                             Text(heroIntervalSubtitle)
                                 .font(KKFont.metaNumeric)
-                                .foregroundStyle(KKTheme.textTertiary)
+                                .foregroundStyle(KKTheme.textSecondary)
                                 .lineLimit(1)
                         }
                     }
@@ -111,18 +112,6 @@ public struct StandLockView: View {
                         .disabled(!module.isRunning)
                     }
                 }
-
-                // Cycle progress track
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(KKTheme.hairlineSeparator)
-                        Capsule()
-                            .fill(progressBarColor)
-                            .frame(width: max(4, geo.size.width * progress))
-                    }
-                }
-                .frame(height: 5)
             }
         }
     }
@@ -247,7 +236,7 @@ public struct StandLockView: View {
                 .lineLimit(1)
             Text(detail)
                 .font(KKFont.metaNumeric)
-                .foregroundStyle(KKTheme.textTertiary)
+                .foregroundStyle(KKTheme.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
@@ -267,10 +256,15 @@ public struct StandLockView: View {
                         Button {
                             module.applyPreset(preset)
                         } label: {
-                            VStack(spacing: 2) {
-                                Text(preset.shortTitle)
+                            VStack(spacing: 4) {
+                                HStack(spacing: 4) {
+                                    if isActive {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(KKTheme.accent)
+                                    }
+                                    Text(preset.shortTitle)
                                     .font(KKFont.bodyMedium)
                                     .lineLimit(1)
+                                }
                                 Text(preset.detail)
                                     .font(KKFont.metaNumeric)
                                     .foregroundStyle(isActive ? KKTheme.textPrimary.opacity(0.75) : KKTheme.textSecondary)
@@ -279,6 +273,7 @@ public struct StandLockView: View {
                             .padding(.vertical, 2)
                         }
                         .buttonStyle(KKEqualWidthSecondaryButtonStyle(isHighlighted: isActive, verticalPadding: 8))
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
                     }
                 }
 
@@ -732,7 +727,7 @@ public struct StandLockView: View {
                     HStack(spacing: 6) {
                         Text("本轮")
                             .font(KKFont.meta)
-                            .foregroundStyle(KKTheme.textTertiary)
+                            .foregroundStyle(KKTheme.textSecondary)
 
                         ForEach(0..<totalRounds, id: \.self) { index in
                             let isCompleted = index < completedRounds
@@ -766,7 +761,7 @@ public struct StandLockView: View {
                 HStack(spacing: KKSpace.sm) {
                     Image(systemName: "checklist")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(KKTheme.textTertiary)
+                        .foregroundStyle(KKTheme.textSecondary)
 
                     TextField("当前专注任务（可选）", text: $module.config.pomodoroTaskLabel)
                         .textFieldStyle(.roundedBorder)
@@ -778,7 +773,7 @@ public struct StandLockView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 13))
-                                .foregroundStyle(KKTheme.textTertiary)
+                                .foregroundStyle(KKTheme.textSecondary)
                         }
                         .buttonStyle(.plain)
                         .help("清空任务名")
@@ -788,6 +783,7 @@ public struct StandLockView: View {
 
                 // Large monospaced countdown + dedicated Pomodoro action controls
                 HStack(alignment: .center, spacing: KKSpace.lg) {
+                    CycleDial(progress: progress, symbol: "timer", color: pomodoroProgressBarColor)
                     VStack(alignment: .leading, spacing: KKSpace.xs) {
                         Text(KKFormat.countdown(remainingSecs))
                             .font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit())
@@ -798,7 +794,7 @@ public struct StandLockView: View {
                             "专注 \(module.config.pomodoroFocusMinutes) 分钟 · 短休 \(module.config.pomodoroShortBreakMinutes) 分钟 · 长休 \(module.config.pomodoroLongBreakMinutes) 分钟"
                         )
                         .font(KKFont.metaNumeric)
-                        .foregroundStyle(KKTheme.textTertiary)
+                        .foregroundStyle(KKTheme.textSecondary)
                         .lineLimit(1)
                     }
 
@@ -824,18 +820,6 @@ public struct StandLockView: View {
                         .disabled(!module.isRunning)
                     }
                 }
-
-                // Phase color-coded progress bar
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(KKTheme.hairlineSeparator)
-                        Capsule()
-                            .fill(pomodoroProgressBarColor)
-                            .frame(width: max(4, geo.size.width * progress))
-                    }
-                }
-                .frame(height: 5)
             }
         }
     }
@@ -1099,5 +1083,29 @@ public struct StandLockView: View {
                 .padding(.vertical, 8)
             }
         }
+    }
+}
+
+private struct CycleDial: View {
+    let progress: Double
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(color.opacity(0.14), lineWidth: 6)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(color.gradient, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(color)
+        }
+        .frame(width: 56, height: 56)
+        .padding(5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("本轮进度")
+        .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
     }
 }

@@ -86,11 +86,15 @@ public struct SettingsView: View {
             ForEach(Array(registry.modules.enumerated()), id: \.element.id) { index, mod in
                 let isFanlessThermal = (mod.id == KKModuleID.thermal && !ThermalFanModule.deviceSupportsFanControl)
                 HStack(spacing: KKSpace.md) {
-                    Image(systemName: mod.icon)
-                        .font(.system(size: 13, weight: .medium))
+                    let section = DashboardSection(rawValue: mod.id)
+                    let tint = section?.tint ?? Color.orange
+                    Image(systemName: section?.icon ?? mod.icon)
+                        .font(.system(size: 14, weight: .medium))
                         .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(isFanlessThermal ? KKTheme.textTertiary : KKTheme.textSecondary)
-                        .frame(width: 18)
+                        .foregroundStyle(isFanlessThermal ? KKTheme.textTertiary : tint)
+                        .frame(width: 28, height: 28)
+                        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
 
                     Text(mod.name)
                         .font(KKFont.body)
@@ -121,11 +125,12 @@ public struct SettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .disabled(isFanlessThermal)
+                    .accessibilityLabel(mod.name)
                 }
                 .padding(.vertical, 7)
 
                 if index < registry.modules.count - 1 {
-                    KKHairlineDivider(leadingInset: 30)
+                    KKHairlineDivider(leadingInset: 40)
                 }
             }
         }

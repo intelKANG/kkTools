@@ -1474,8 +1474,12 @@ private struct MenuBarPanelContentView: View {
         VStack(alignment: .leading, spacing: KKSpace.platterSpacing) {
             // Header
             HStack(spacing: KKSpace.sm) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 23, height: 23)
+                    .accessibilityHidden(true)
                 Text("kkTools")
-                    .font(KKFont.section)
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(KKTheme.textPrimary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1494,7 +1498,7 @@ private struct MenuBarPanelContentView: View {
                     } label: {
                         HStack(spacing: 4) {
                             KKStatusDot(.online, size: 6)
-                            Text(verbatim: "MCP :\(mcpServer.port)")
+                            Text(verbatim: "MCP \(mcpServer.port)")
                                 .font(KKFont.metaNumeric)
                                 .foregroundStyle(KKTheme.textSecondary)
                                 .lineLimit(1)
@@ -1559,18 +1563,16 @@ private struct MenuBarPanelContentView: View {
                 }
             }
 
-            // Quick Actions Grid (Peer Control-Center Tiles — Zero Box-in-Box)
             if !actions.isEmpty {
-                LazyVGrid(
-                    columns: quickActionColumns(for: actions.count),
-                    spacing: 7
-                ) {
-                    ForEach(actions) { spec in
-                        MenuBarQuickActionTile(
-                            title: spec.title,
-                            icon: spec.icon,
-                            action: spec.action
-                        )
+                KKGlassPlatter(cornerRadius: KKSpace.radiusGroup, padding: 5) {
+                    LazyVGrid(columns: quickActionColumns(for: actions.count), spacing: 3) {
+                        ForEach(actions) { spec in
+                            MenuBarQuickActionTile(
+                                title: spec.title,
+                                icon: spec.icon,
+                                action: spec.action
+                            )
+                        }
                     }
                 }
             } else if usageModule == nil && caffeinateModule == nil && standLockModule == nil && thermalModule == nil {
@@ -1652,52 +1654,31 @@ private struct MenuBarQuickActionTile: View {
 }
 
 private struct MenuBarTileButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let icon: String
     let title: String
     let isHovered: Bool
 
-    private var tileRadius: CGFloat {
-        KKSpace.radiusGroup
-    }
-
     func makeBody(configuration: Configuration) -> some View {
-        let activeHighlight = configuration.isPressed || isHovered
-        let shape = RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
-        let baseFill: Color = reduceTransparency
-            ? KKTheme.surfaceBackground
-            : KKTheme.glassPlatterFill
-
-        return VStack(spacing: 4) {
+        let tint = ToolSymbolPalette.tint(icon)
+        let active = isHovered || configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return VStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: 17, weight: .medium))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(KKTheme.textPrimary.opacity(activeHighlight ? 1.0 : 0.88))
-            Text(title)
+                .foregroundStyle(tint)
+                .frame(height: 20)
+            configuration.label
                 .font(KKFont.metaMedium)
-                .foregroundStyle(activeHighlight ? KKTheme.textPrimary : KKTheme.textSecondary)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 9)
-        .padding(.horizontal, 2)
-        .background(
-            shape.fill(
-                configuration.isPressed
-                    ? Color.primary.opacity(0.15)
-                    : (isHovered ? KKTheme.glassPlatterHover : baseFill)
-            )
-        )
-        .overlay(
-            shape.strokeBorder(
-                activeHighlight ? Color.primary.opacity(0.18) : KKTheme.glassPlatterBorder,
-                lineWidth: 0.75
-            )
-        )
+        .padding(.vertical, 6)
+        .background(shape.fill(active ? tint.opacity(configuration.isPressed ? 0.22 : 0.12) : .clear))
         .contentShape(shape)
-        .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-        .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+        .accessibilityLabel(title)
     }
 }
 
@@ -1736,7 +1717,8 @@ private struct MenuBarUsageSection: View {
         Button(action: onTap) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("今日活跃")
+                    Label("今日活跃", systemImage: "chart.bar.fill")
+                        .labelStyle(.titleAndIcon)
                         .font(KKFont.meta)
                         .foregroundStyle(KKTheme.textSecondary)
                         .lineLimit(1)

@@ -104,8 +104,8 @@ public struct CaptureView: View {
                 .buttonStyle(KKSecondaryButtonStyle())
             }
         } content: {
-            VStack(spacing: 0) {
-                actionRow(
+            HStack(spacing: 8) {
+                toolButton(
                     title: "区域截图与标注",
                     icon: "crop",
                     actionId: "capture.region",
@@ -115,18 +115,16 @@ public struct CaptureView: View {
                 ) {
                     onHideForCapture { module.startRegionCapture() }
                 }
-                KKHairlineDivider(leadingInset: 32)
-                actionRow(
+                toolButton(
                     title: "屏幕文字识别 (OCR)",
                     icon: "text.viewfinder",
                     actionId: "capture.ocr",
                     fallbackKey: "⌃⌥O",
-                    buttonTitle: "识别"
+                    buttonTitle: "文字识别"
                 ) {
                     onHideForCapture { module.startOCRCapture() }
                 }
-                KKHairlineDivider(leadingInset: 32)
-                actionRow(
+                toolButton(
                     title: "扫描屏幕二维码",
                     icon: "qrcode.viewfinder",
                     actionId: "capture.qr",
@@ -135,8 +133,7 @@ public struct CaptureView: View {
                 ) {
                     onHideForCapture { module.startQRCapture() }
                 }
-                KKHairlineDivider(leadingInset: 32)
-                actionRow(
+                toolButton(
                     title: "屏幕取色器",
                     icon: "eyedropper",
                     actionId: "capture.color",
@@ -145,13 +142,12 @@ public struct CaptureView: View {
                 ) {
                     onHideForCapture { module.startColorPicker() }
                 }
-                KKHairlineDivider(leadingInset: 32)
-                actionRow(
+                toolButton(
                     title: "将剪贴板图片钉到桌面",
                     icon: "pin",
                     actionId: "capture.pin_clipboard",
                     fallbackKey: nil,
-                    buttonTitle: "钉图"
+                    buttonTitle: "剪贴板钉图"
                 ) {
                     module.pinClipboardImage()
                 }
@@ -479,7 +475,7 @@ public struct CaptureView: View {
         .padding(.vertical, 7)
     }
 
-    private func actionRow(
+    private func toolButton(
         title: String,
         icon: String,
         actionId: String,
@@ -493,35 +489,32 @@ public struct CaptureView: View {
             ? nil
             : (hotkeyManager.binding(forActionId: actionId).map { HotkeyManager.format(binding: $0) } ?? fallbackKey)
 
-        return HStack(spacing: KKSpace.md) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(KKTheme.textSecondary)
-                .frame(width: 20)
-
-            Text(title)
-                .font(KKFont.bodyMedium)
-                .foregroundStyle(KKTheme.textPrimary)
-                .lineLimit(1)
-
-            Spacer(minLength: KKSpace.sm)
-
-            if let keyString {
-                KKKeycap(keyString)
-            } else {
-                KKStateBadge("未设置", tone: .neutral)
-            }
-
-            if isPrimary {
-                Button(buttonTitle, action: action)
-                    .buttonStyle(KKPrimaryButtonStyle())
-            } else {
-                Button(buttonTitle, action: action)
-                    .buttonStyle(KKSecondaryButtonStyle())
+        let tint = ToolSymbolPalette.tint(icon)
+        return Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: isPrimary ? .semibold : .medium))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(tint)
+                    .frame(height: 26)
+                Text(buttonTitle)
+                    .font(KKFont.bodyMedium)
+                    .foregroundStyle(.primary)
+                if let keyString {
+                    KKKeycap(keyString)
+                        .frame(height: 20)
+                } else {
+                    Text("未设置")
+                        .font(KKFont.meta)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 20)
+                }
             }
         }
-        .padding(.vertical, 7)
+        .buttonStyle(ToolActionStyle(tint: tint))
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityValue(keyString ?? "未设置快捷键")
     }
 
     private func configBinding<T>(_ keyPath: WritableKeyPath<CaptureConfig, T>) -> Binding<T> {

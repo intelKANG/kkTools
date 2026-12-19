@@ -327,6 +327,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         openMainItem.target = self
         windowMenu.addItem(openMainItem)
+        let searchItem = NSMenuItem(title: "搜索工具…", action: #selector(searchTools(_:)), keyEquivalent: "k")
+        searchItem.target = self
+        windowMenu.addItem(searchItem)
 
         windowMenu.addItem(.separator())
 
@@ -355,6 +358,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleCheckForUpdatesMenuItem(_ sender: Any?) {
         dashboardController?.open(section: .settings, settingsTab: .general)
         AppUpdater.shared.checkForUpdates(manual: true)
+    }
+
+    @objc private func searchTools(_ sender: Any?) {
+        dashboardController?.focusToolSearch()
     }
 
     @objc private func handleOpenMainWindowMenuItem(_ sender: Any?) {
